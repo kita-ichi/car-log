@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  INTERVAL_SANE_RANGE,
   MAX_ITEM_NAME_LENGTH,
   validateFuelRecord,
   validateMaintenanceItem,
@@ -372,5 +373,34 @@ describe('validateReminderRule(リマインダー S-10a)', () => {
     expect(validateReminderRule({}).errors[0].message).toBe(
       '距離間隔(km)と期間間隔(ヶ月)のどちらか一方は入力してください',
     )
+  })
+
+  it('極端な距離間隔は警告だけ(保存はブロックしない)', () => {
+    const tooShort = validateReminderRule({ intervalKm: INTERVAL_SANE_RANGE.minKm - 1 })
+    expect(tooShort.canSave).toBe(true)
+    expect(codes(tooShort)).toContain('interval_out_of_range')
+    expect(tooShort.warnings[0].field).toBe('intervalKm')
+
+    const tooLong = validateReminderRule({ intervalKm: INTERVAL_SANE_RANGE.maxKm + 1 })
+    expect(tooLong.canSave).toBe(true)
+    expect(codes(tooLong)).toContain('interval_out_of_range')
+  })
+
+  it('極端な期間間隔(10年超)は警告だけ', () => {
+    const result = validateReminderRule({ intervalMonths: INTERVAL_SANE_RANGE.maxMonths + 1 })
+    expect(result.canSave).toBe(true)
+    expect(result.warnings[0].field).toBe('intervalMonths')
+  })
+
+  it('境界ちょうど(100km・200,000km・120ヶ月)は警告を出さない', () => {
+    expect(validateReminderRule({ intervalKm: INTERVAL_SANE_RANGE.minKm }).warnings).toHaveLength(0)
+    expect(validateReminderRule({ intervalKm: INTERVAL_SANE_RANGE.maxKm }).warnings).toHaveLength(0)
+    expect(
+      validateReminderRule({ intervalMonths: INTERVAL_SANE_RANGE.maxMonths }).warnings,
+    ).toHaveLength(0)
+  })
+
+  it('0以下の間隔はエラーのみ(極端値の警告は重ねない)', () => {
+    expect(codes(validateReminderRule({ intervalKm: -5 }))).not.toContain('interval_out_of_range')
   })
 })

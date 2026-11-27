@@ -28,6 +28,7 @@ export type ValidationCode =
   | 'tank_capacity_exceeded'
   | 'economy_out_of_range'
   | 'future_date'
+  | 'interval_out_of_range'
 
 export interface ValidationIssue {
   level: ValidationLevel
@@ -416,8 +417,16 @@ export interface ReminderRuleFormInput {
 }
 
 /**
+ * 間隔が極端な値のときに警告を出す境界(画面設計書 S-10a / デザインガイド§6)。
+ * **保存はブロックしない**(特殊な車両・使い方もあるため、確認だけ促す)。
+ */
+export const INTERVAL_SANE_RANGE = { minKm: 100, maxKm: 200_000, maxMonths: 120 } as const
+
+/**
  * リマインダールール(§5.4)の入力チェック(S-10a)。
  * 距離・期間の**どちらか一方は必須**。どちらも正の数で、期間は月単位の整数。
+ *
+ * 極端な値(100km未満 / 200,000km超 / 120ヶ月超)は**警告**(保存可)。
  */
 export function validateReminderRule(input: ReminderRuleFormInput): ValidationResult {
   const issues: ValidationIssue[] = []
@@ -456,6 +465,33 @@ export function validateReminderRule(input: ReminderRuleFormInput): ValidationRe
         message: '期間間隔は月単位の整数で入力してください',
       })
     }
+  }
+
+  // 極端な値は警告のみ(保存可)。「入力をご確認ください」に実際の境界を添える
+  if (!isEmpty(km) && km > 0) {
+    if (km < INTERVAL_SANE_RANGE.minKm) {
+      issues.push({
+        level: 'warning',
+        code: 'interval_out_of_range',
+        field: 'intervalKm',
+        message: `${INTERVAL_SANE_RANGE.minKm}km未満の間隔です。入力をご確認ください`,
+      })
+    } else if (km > INTERVAL_SANE_RANGE.maxKm) {
+      issues.push({
+        level: 'warning',
+        code: 'interval_out_of_range',
+        field: 'intervalKm',
+        message: `${INTERVAL_SANE_RANGE.maxKm.toLocaleString('ja-JP')}kmを超える間隔です。入力をご確認ください`,
+      })
+    }
+  }
+  if (!isEmpty(months) && months > 0 && months > INTERVAL_SANE_RANGE.maxMonths) {
+    issues.push({
+      level: 'warning',
+      code: 'interval_out_of_range',
+      field: 'intervalMonths',
+      message: `${INTERVAL_SANE_RANGE.maxMonths}ヶ月(10年)を超える間隔です。入力をご確認ください`,
+    })
   }
 
   return buildResult(issues)

@@ -1,0 +1,83 @@
+/**
+ * S-10a「よく使う項目」の候補と、間隔のクイック選択値(F-12)— 純粋なデータ+絞り込み。
+ * 参照: docs/design/画面設計書.md S-10a「候補チップの初期セット(推奨間隔つき)」
+ *
+ * 間隔は**入力を省くための推奨値**であり、保存前に自由に変更できる
+ * (車種・使用環境で適正値は変わるため、UIでも「よく使う項目」として提示する)。
+ */
+import type { MaintenanceType, VehicleType } from '../types/models'
+import { MAINTENANCE_TYPE_LABELS, MAINTENANCE_TYPE_ORDER } from './labels'
+
+/** 候補チップ1件(タップで項目名と推奨間隔を同時に埋める) */
+export interface ReminderItemPreset {
+  name: string
+  intervalKm?: number
+  intervalMonths?: number
+}
+
+/** 車(car)の候補 */
+export const CAR_ITEM_PRESETS: readonly ReminderItemPreset[] = [
+  { name: 'ベルト交換', intervalKm: 40000, intervalMonths: 48 },
+  { name: 'ブレーキパッド', intervalKm: 20000 },
+  { name: 'ブレーキフルード', intervalMonths: 24 },
+  { name: 'クーラント', intervalMonths: 24 },
+  { name: 'エアコンフィルタ', intervalKm: 10000, intervalMonths: 12 },
+  { name: 'スパークプラグ', intervalKm: 20000 },
+  { name: 'ATF・CVTフルード', intervalKm: 50000 },
+  { name: 'タイミングベルト', intervalKm: 100000 },
+]
+
+/** バイク(motorcycle)の候補 */
+export const MOTORCYCLE_ITEM_PRESETS: readonly ReminderItemPreset[] = [
+  { name: 'チェーン給油・調整', intervalKm: 1000, intervalMonths: 1 },
+  { name: 'チェーン・スプロケット', intervalKm: 20000 },
+  { name: 'ブレーキパッド', intervalKm: 10000 },
+  { name: 'ブレーキフルード', intervalMonths: 24 },
+  { name: 'クーラント', intervalMonths: 24 },
+  { name: 'スパークプラグ', intervalKm: 10000 },
+  { name: 'エアクリーナー', intervalKm: 15000 },
+  { name: 'フォークオイル', intervalKm: 20000, intervalMonths: 24 },
+]
+
+/** 車両タイプごとの候補(デザインガイド5.14 と同じ流儀で候補を切り替える) */
+export const itemPresetsFor = (type: VehicleType): readonly ReminderItemPreset[] =>
+  type === 'motorcycle' ? MOTORCYCLE_ITEM_PRESETS : CAR_ITEM_PRESETS
+
+/**
+ * 候補のうち**まだ追加していないもの**だけを返す。
+ * すでに同名の項目がある候補は出さない(タップしても必ず重複エラーになるため)。
+ */
+export function availableItemPresets(
+  vehicleType: VehicleType,
+  existingNames: readonly string[],
+): ReminderItemPreset[] {
+  const taken = new Set(existingNames.map((name) => name.trim()))
+  return itemPresetsFor(vehicleType).filter((preset) => !taken.has(preset.name))
+}
+
+/**
+ * 候補チップの**先頭**に置く「既定の種別でルールが無いもの」(S-10a)。
+ *
+ * 既定ルールは7項目だが、メンテ種別には**タイヤ交換**がある(摩耗次第で適正間隔が
+ * 大きく変わるため既定ルールを持たない)。自由入力で「タイヤ交換」を追加されると
+ * 既定チップ(`type='tire_change'`)と名前が衝突して記録と結びつかないため、
+ * ここから**既定種別ルール**として作れるようにする。
+ *
+ * 「その他」は複数の項目が混ざるのでルールの対象にできない(除外する)。
+ */
+export function availableBuiltinTargets(
+  existingRules: readonly { maintenanceType: MaintenanceType; customItemId?: string }[],
+): { type: MaintenanceType; name: string }[] {
+  const taken = new Set(
+    existingRules.filter((rule) => !rule.customItemId).map((rule) => rule.maintenanceType),
+  )
+  return MAINTENANCE_TYPE_ORDER.filter((type) => type !== 'other' && !taken.has(type)).map(
+    (type) => ({ type, name: MAINTENANCE_TYPE_LABELS[type] }),
+  )
+}
+
+/** 距離間隔のクイック選択(km) */
+export const INTERVAL_KM_CHOICES: readonly number[] = [3000, 5000, 10000, 20000, 40000]
+
+/** 期間間隔のクイック選択(ヶ月) */
+export const INTERVAL_MONTH_CHOICES: readonly number[] = [6, 12, 24, 36, 48]
