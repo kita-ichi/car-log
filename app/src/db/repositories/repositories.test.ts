@@ -1000,7 +1000,11 @@ describe('settingsRepository', () => {
 
     await settings.setSelectedVehicleId('v1')
     expect(await settings.getSelectedVehicleId()).toBe('v1')
-    expect(await settings.getAppSettings()).toEqual({ selectedVehicleId: 'v1', lastBackupAt: null })
+    expect(await settings.getAppSettings()).toEqual({
+      selectedVehicleId: 'v1',
+      lastBackupAt: null,
+      reminderSeededVehicleIds: [],
+    })
 
     await settings.setSelectedVehicleId(null)
     expect(await settings.getSelectedVehicleId()).toBeNull()

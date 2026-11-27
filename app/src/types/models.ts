@@ -12,7 +12,11 @@ export type VehicleType = 'car' | 'motorcycle'
 /** 燃料種別(§5.1 fuelType): レギュラー / ハイオク / 軽油 */
 export type FuelType = 'regular' | 'premium' | 'diesel'
 
-/** メンテナンス種別(§5.3 type) */
+/**
+ * メンテナンス種別(§5.3 type)— **既定の9種は固定**。
+ * ユーザー追加項目(ベルト交換・ブレーキパッド等)は `type: 'other'` +
+ * `customItemId`(→ `MaintenanceItem`)で表す(§5.3b / §5.4 参照)。
+ */
 export type MaintenanceType =
   | 'oil_change'
   | 'oil_filter'
@@ -23,6 +27,29 @@ export type MaintenanceType =
   | 'battery'
   | 'wiper'
   | 'other'
+
+/**
+ * メンテ項目(§5.3b)— **ユーザーが追加した項目のみ**を持つマスタ(F-12)。
+ * 既定の9種(`MaintenanceType`)はここには入らない。
+ *
+ * **なぜ別テーブルか**: リマインダーは「項目ごと」に判定する必要があるが、
+ * 自由記述の `typeLabel` を突き合わせキーにすると、表記ゆれ(「ベルト交換」と
+ * 「ベルト 交換」)で別項目に割れる・項目名を直すと履歴との対応が切れる、という
+ * 事故が起きる。**不変のID(`id`)をキーにする**ことでそれを防ぐ。
+ *
+ * **車両ごとに持つ**(`vehicleId` 必須): 車とバイクで必要な項目は違うため、
+ * メンテ入力(S-05)の選択肢に無関係な項目を並べない。
+ */
+export interface MaintenanceItem extends BaseEntity {
+  /** 対象車両(この車両のメンテ入力・リマインダーの選択肢に出る) */
+  vehicleId: string
+  /** 表示名(例: ベルト交換)。同一車両内で重複不可(前後の空白は除去して保存) */
+  name: string
+  /** 並び順(S-05 の選択肢・S-10 の一覧。同値なら作成順) */
+  sortOrder: number
+  /** 使わなくなった項目の非表示用(削除ではなくアーカイブ。記録は保持) */
+  isArchived: boolean
+}
 
 /**
  * 写真の表示調整(F-22b)。写真そのものは再加工せず、**表示のたびに適用する**値。
@@ -170,8 +197,24 @@ export interface FuelRecord extends BaseEntity {
 export interface MaintenanceRecord extends BaseEntity {
   vehicleId: string
   type: MaintenanceType
-  /** type === 'other' のときの自由記述名 */
+  /**
+   * type === 'other' のときの表示名。
+   *
+   * - `customItemId` がある場合 = **項目名の写し**(表示・CSV用のキャッシュ)。
+   *   正となるのは `MaintenanceItem.name` 側で、リポジトリが自動で同期する
+   *   (項目名を変更すると、その項目の記録の `typeLabel` も書き換わる)。
+   *   **突き合わせキーには使わない**(キーは `customItemId`)
+   * - `customItemId` が無い場合 = 旧データ・分類なしの「その他」の自由記述名
+   */
   typeLabel?: string
+  /**
+   * ユーザー追加項目(§5.3b `MaintenanceItem`)のID。
+   * **`type === 'other'` のときだけ持つ**(既定9種では常に未設定)。
+   *
+   * リマインダー(F-12)はこのIDで記録と突き合わせる。値が無い 'other' は
+   * 「分類なしのその他」で、どのリマインダーにも紐付かない(旧データはこれ)。
+   */
+  customItemId?: string
   /** 実施日 'YYYY-MM-DD' */
   date: string
   /** 実施時ODO(km) */
@@ -184,10 +227,23 @@ export interface MaintenanceRecord extends BaseEntity {
   memo?: string
 }
 
-/** リマインダールール(§5.4)【フェーズ2】— 型のみ先行定義 */
+/**
+ * リマインダールール(§5.4)【フェーズ2・F-12】
+ *
+ * 1車両 × 1項目につき1件(同じ対象のルールは重複して作れない)。
+ * 次回目安(nextDueOdo / nextDueDate)は保存せず、同項目の最新メンテ記録から
+ * 都度算出する(`logic/reminder.ts` の `evaluateReminders`)。
+ */
 export interface ReminderRule extends BaseEntity {
   vehicleId: string
+  /** 対象のメンテ種別。ユーザー追加項目を対象にする場合は 'other' + customItemId */
   maintenanceType: MaintenanceType
+  /**
+   * ユーザー追加項目(§5.3b)を対象にする場合のID。
+   * **`maintenanceType === 'other'` のときは必須**(分類なしの「その他」は
+   * 複数の項目が混ざるため、リマインダーの対象にできない)。
+   */
+  customItemId?: string
   /** 距離間隔(km)。intervalMonths と少なくとも一方は必須 */
   intervalKm?: number
   /** 期間間隔(月) */
@@ -201,4 +257,16 @@ export interface AppSettings {
   selectedVehicleId: string | null
   /** 最後にJSONバックアップを書き出した日時(ISO 8601)。未実施は null(S-09 に表示) */
   lastBackupAt: string | null
+  /**
+   * 既定のリマインダールール(§6.2 の既定値表)を**シード済みの車両ID**(F-12)。
+   *
+   * 「1台につき一度だけシードする」ための印。ルールの有無では判定できない
+   * (ユーザーが全部削除した車両に、起動のたびに既定ルールが復活してしまう)。
+   *
+   * **バックアップに必ず含める**(インポート/F-15 でも復元すること)。
+   * この印を失うと復元後に再シードが走り、**ユーザーが削除した既定ルールが
+   * 復活する**。旧バージョンのバックアップにはキーが無く、その場合は空配列
+   * (= 未シード)として扱う。
+   */
+  reminderSeededVehicleIds: string[]
 }

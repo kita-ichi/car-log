@@ -7,6 +7,7 @@ import type { AppSettings } from '../../types/models'
 
 const KEY_SELECTED_VEHICLE_ID = 'selectedVehicleId'
 const KEY_LAST_BACKUP_AT = 'lastBackupAt'
+const KEY_REMINDER_SEEDED_VEHICLE_IDS = 'reminderSeededVehicleIds'
 
 export function createSettingsRepository(database: AppDatabase) {
   return {
@@ -32,11 +33,37 @@ export function createSettingsRepository(database: AppDatabase) {
       await database.settings.put({ key: KEY_LAST_BACKUP_AT, value: isoDateTime })
     },
 
+    /**
+     * 既定リマインダールール(§6.2)をシード済みの車両ID一覧(F-12)。
+     * 未設定・壊れた値は空配列(= まだ1台もシードしていない)として読む。
+     */
+    async getReminderSeededVehicleIds(): Promise<string[]> {
+      const entry = await database.settings.get(KEY_REMINDER_SEEDED_VEHICLE_IDS)
+      if (!Array.isArray(entry?.value)) return []
+      return entry.value.filter((id): id is string => typeof id === 'string')
+    },
+
+    /**
+     * シード済みの車両ID一覧を保存する(F-12)。
+     *
+     * **通常は呼ばない** — シードは `reminderRepository.ensureDefaultRules()` が
+     * この印とルール追加を同一トランザクションで行う。直接使うのは
+     * インポート(F-15)でバックアップの値を復元するときだけ。
+     * この印を復元しないと再シードが走り、**ユーザーが削除した既定ルールが復活する**。
+     */
+    async setReminderSeededVehicleIds(vehicleIds: readonly string[]): Promise<void> {
+      await database.settings.put({
+        key: KEY_REMINDER_SEEDED_VEHICLE_IDS,
+        value: [...new Set(vehicleIds)],
+      })
+    },
+
     /** アプリ設定一式(将来の設定追加時はここに集約する) */
     async getAppSettings(): Promise<AppSettings> {
       return {
         selectedVehicleId: await this.getSelectedVehicleId(),
         lastBackupAt: await this.getLastBackupAt(),
+        reminderSeededVehicleIds: await this.getReminderSeededVehicleIds(),
       }
     },
   }

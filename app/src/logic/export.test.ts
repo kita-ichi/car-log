@@ -116,7 +116,11 @@ const maintMinimal: MaintenanceRecord = {
   cost: null,
 }
 
-const settings: AppSettings = { selectedVehicleId: 'v1', lastBackupAt: null }
+const settings: AppSettings = {
+  selectedVehicleId: 'v1',
+  lastBackupAt: null,
+  reminderSeededVehicleIds: ['v1', 'v2'],
+}
 
 const fullData: BackupData = {
   vehicles: [vehicleFull, vehicleArchived],
@@ -159,7 +163,7 @@ describe('JSONバックアップ', () => {
       vehicles: [],
       fuelRecords: [],
       maintenanceRecords: [],
-      settings: { selectedVehicleId: null, lastBackupAt: null },
+      settings: { selectedVehicleId: null, lastBackupAt: null, reminderSeededVehicleIds: [] },
     }
     const parsed = JSON.parse(serializeBackup(buildBackup(empty, '2026-07-04T12:00:00.000Z')))
     expect(parsed.data.vehicles).toEqual([])
