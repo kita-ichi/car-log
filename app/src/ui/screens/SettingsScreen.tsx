@@ -3,13 +3,19 @@
  * - 車両管理への導線(登録台数・選択中車両名)
  * - バックアップ: JSONバックアップ / 給油記録CSV / メンテ記録CSV のエクスポート(F-11)。
  *   注記に最終バックアップ日を表示(JSONバックアップ時に記録)
- * - データインポート / リマインダー設定: フェーズ2(グレーアウト)
+ * - リマインダー設定(F-12)への導線: 選択中車両の有効件数・超過/そろそろ件数を表示
+ * - データインポート: フェーズ2(グレーアウト)
  */
 import { useEffect, useState } from 'react'
 import { exportService, type ExportPayload } from '../../db/exportService'
 import { localDateString } from '../../logic/export'
 import { formatPhotoSummary } from '../../logic/image'
-import { settingsRepository, vehicleRepository } from '../../db/repositories'
+import {
+  reminderRepository,
+  settingsRepository,
+  vehicleRepository,
+} from '../../db/repositories'
+import { reminderCountParts } from '../../logic/reminderDisplay'
 import { useApp } from '../AppContext'
 import { downloadTextFile } from '../download'
 import { fmtDateFull } from '../format'
@@ -32,9 +38,16 @@ function ExportRow(props: { title: string; sub: string; onClick: () => void; dis
   )
 }
 
+/** S-09 のリマインダー設定行のサブ文(「ノート ・ 有効 8件 ・ 超過1件」) */
+interface ReminderDigest {
+  enabled: number
+  parts: { key: string; text: string }[]
+}
+
 export function SettingsScreen() {
-  const { vehicles, selectedVehicle, navigate, showToast } = useApp()
+  const { vehicles, selectedVehicle, navigate, showToast, waitForReminderSeed } = useApp()
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null)
+  const [reminderDigest, setReminderDigest] = useState<ReminderDigest | null>(null)
   const [exporting, setExporting] = useState(false)
   /** JSONバックアップに愛車の写真(F-22)を含めるか。既定ON */
   const [includePhotos, setIncludePhotos] = useState(true)
@@ -50,6 +63,29 @@ export function SettingsScreen() {
       .then(setLastBackupAt)
       .catch((err) => console.error('最終バックアップ日時の読込に失敗:', err))
   }, [])
+
+  // リマインダーの状況(選択中車両。未記録は件数に出さない = 設定行を数字で埋めない)
+  useEffect(() => {
+    if (!selectedVehicle) return
+    let cancelled = false
+    void (async () => {
+      try {
+        await waitForReminderSeed()
+        const status = await reminderRepository.evaluateForVehicle(selectedVehicle.id)
+        if (cancelled) return
+        setReminderDigest({
+          // judgements は有効なルールだけ(無効は判定対象外)= そのまま「有効◯件」
+          enabled: status.judgements.length,
+          parts: reminderCountParts(status.summary, { includeUnknown: false }),
+        })
+      } catch (err) {
+        console.error('リマインダーの状況の読込に失敗:', err)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedVehicle, waitForReminderSeed])
 
   // 写真の容量サマリ(「写真 3枚 ・ 約 620 KB」)
   useEffect(() => {
@@ -182,12 +218,24 @@ export function SettingsScreen() {
             リマインダー
           </h2>
           <div className="list">
-            <div className="row static disabled-row">
+            {/* S-10 へ(対象は選択中の車両。切り替えは S-10 内で行う) */}
+            <button className="row" onClick={() => navigate({ name: 'reminders' })}>
               <div className="grow">
                 <div style={{ fontWeight: 700 }}>リマインダー設定</div>
-                <div className="sub">フェーズ2で提供予定(オイル交換 5,000km/6ヶ月 など)</div>
+                <div className="sub num">
+                  {/* どの車両の設定に入るのか誤解させないよう車両名を必ず先頭に出す */}
+                  {selectedVehicle?.name ?? '—'}
+                  {reminderDigest !== null && ` ・ 有効 ${reminderDigest.enabled}件`}
+                  {reminderDigest?.parts.map((part) => (
+                    <span key={part.key}>
+                      {' ・ '}
+                      <span className={`rem-count ${part.key}`}>{part.text}</span>
+                    </span>
+                  ))}
+                </div>
               </div>
-            </div>
+              <ChevronRightIcon size={18} className="chev" />
+            </button>
           </div>
         </div>
 
