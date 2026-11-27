@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { validateFuelRecord, validateMaintenanceRecord, validateVehicle } from './validation'
+import {
+  MAX_ITEM_NAME_LENGTH,
+  validateFuelRecord,
+  validateMaintenanceItem,
+  validateMaintenanceRecord,
+  validateReminderRule,
+  validateVehicle,
+} from './validation'
 import type { FuelRecordForCalc } from './fuelEconomy'
 
 const codes = (result: { issues: { code: string }[] }) => result.issues.map((i) => i.code)
@@ -293,5 +300,77 @@ describe('validateMaintenanceRecord(メンテ入力・S-05)', () => {
     expect(
       codes(validateMaintenanceRecord({ ...validInput, date: '2026-07-04' }, { today: '2026-07-04' })),
     ).not.toContain('future_date')
+  })
+})
+
+describe('validateMaintenanceItem(メンテ項目 S-10a)', () => {
+  it('項目名があれば保存できる(前後の空白は無視する)', () => {
+    expect(validateMaintenanceItem({ name: 'ベルト交換' }).canSave).toBe(true)
+    expect(validateMaintenanceItem({ name: '  ベルト交換  ' }).canSave).toBe(true)
+  })
+
+  it('項目名は必須', () => {
+    for (const name of [undefined, null, '', '   ']) {
+      const result = validateMaintenanceItem({ name })
+      expect(result.canSave).toBe(false)
+      expect(codes(result)).toContain('name_required')
+    }
+  })
+
+  it(`項目名は${MAX_ITEM_NAME_LENGTH}文字以内(境界を含む)`, () => {
+    expect(validateMaintenanceItem({ name: 'あ'.repeat(MAX_ITEM_NAME_LENGTH) }).canSave).toBe(true)
+    const tooLong = validateMaintenanceItem({ name: 'あ'.repeat(MAX_ITEM_NAME_LENGTH + 1) })
+    expect(tooLong.canSave).toBe(false)
+    expect(codes(tooLong)).toContain('name_too_long')
+  })
+
+  it('同一車両内の重複名を弾く(空白の違いは同じ名前として扱う)', () => {
+    const context = { existingNames: ['ベルト交換', 'ブレーキパッド'] }
+    const dup = validateMaintenanceItem({ name: ' ベルト交換 ' }, context)
+    expect(dup.canSave).toBe(false)
+    expect(codes(dup)).toContain('name_duplicated')
+    expect(validateMaintenanceItem({ name: 'クーラント' }, context).canSave).toBe(true)
+  })
+
+  it('編集時は自分の名前を除いて渡せば重複にならない', () => {
+    // 自分自身('ベルト交換')を除いた既存名を渡す運用
+    expect(validateMaintenanceItem({ name: 'ベルト交換' }, { existingNames: ['クーラント'] }).canSave).toBe(
+      true,
+    )
+  })
+})
+
+describe('validateReminderRule(リマインダー S-10a)', () => {
+  it('距離・期間のどちらか一方があれば保存できる', () => {
+    expect(validateReminderRule({ intervalKm: 5000 }).canSave).toBe(true)
+    expect(validateReminderRule({ intervalMonths: 6 }).canSave).toBe(true)
+    expect(validateReminderRule({ intervalKm: 5000, intervalMonths: 6 }).canSave).toBe(true)
+  })
+
+  it('どちらも未入力はエラー', () => {
+    const result = validateReminderRule({ intervalKm: null, intervalMonths: undefined })
+    expect(result.canSave).toBe(false)
+    expect(codes(result)).toContain('interval_required')
+    expect(result.errors[0].field).toBe('intervalKm')
+  })
+
+  it('0以下の間隔はエラー', () => {
+    expect(codes(validateReminderRule({ intervalKm: 0 }))).toContain('invalid_number')
+    expect(codes(validateReminderRule({ intervalKm: -100 }))).toContain('invalid_number')
+    expect(codes(validateReminderRule({ intervalMonths: 0 }))).toContain('invalid_number')
+  })
+
+  it('期間間隔は月単位の整数(小数はエラー。距離は小数でも可)', () => {
+    const fraction = validateReminderRule({ intervalMonths: 1.5 })
+    expect(fraction.canSave).toBe(false)
+    expect(codes(fraction)).toContain('not_integer')
+    expect(fraction.errors[0].field).toBe('intervalMonths')
+    expect(validateReminderRule({ intervalKm: 5000.5 }).canSave).toBe(true)
+  })
+
+  it('メッセージは日本語の表示文そのまま', () => {
+    expect(validateReminderRule({}).errors[0].message).toBe(
+      '距離間隔(km)と期間間隔(ヶ月)のどちらか一方は入力してください',
+    )
   })
 })

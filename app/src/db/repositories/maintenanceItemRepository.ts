@@ -180,6 +180,43 @@ export function createMaintenanceItemRepository(database: AppDatabase) {
     },
 
     /**
+     * S-10a「この項目を削除する」の実体。**UIからはこれを呼ぶ**。
+     *
+     * 履歴を失わないよう、記録の有無で振る舞いを変える:
+     * - 記録が**0件**: 項目とそのリマインダーを完全に削除する(間違えて追加した項目)
+     * - 記録が**ある**: 項目は**アーカイブ**して履歴の表示名を残し、
+     *   リマインダーだけ削除する(= もう知らせないが、過去の記録は消えない)
+     *
+     * どちらになったかは戻り値で分かるので、UIの完了トーストを出し分けられる
+     * (例: 「削除しました」/「リマインダーを削除しました(履歴は残ります)」)。
+     */
+    async discard(
+      id: string,
+    ): Promise<{ deleted: boolean; archived: boolean; recordCount: number }> {
+      return database.transaction(
+        'rw',
+        database.maintenanceItems,
+        database.maintenanceRecords,
+        database.reminderRules,
+        async () => {
+          const item = await database.maintenanceItems.get(id)
+          if (!item) throw new Error(`メンテ項目が見つかりません: ${id}`)
+          const recordCount = await repository.countRecords(id)
+          const rules = await database.reminderRules.toArray()
+          await database.reminderRules.bulkDelete(
+            rules.filter((rule) => rule.customItemId === id).map((rule) => rule.id),
+          )
+          if (recordCount === 0) {
+            await database.maintenanceItems.delete(id)
+            return { deleted: true, archived: false, recordCount }
+          }
+          await database.maintenanceItems.update(id, { isArchived: true, updatedAt: nowIso() })
+          return { deleted: false, archived: true, recordCount }
+        },
+      )
+    },
+
+    /**
      * 項目を完全に削除する(**記録が1件も無い場合のみ**)。
      * 間違えて追加した項目の取り消し用。その項目のリマインダールールも一緒に消える。
      *

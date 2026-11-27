@@ -19,6 +19,10 @@ export type ValidationCode =
   | 'maintenance_type_required'
   | 'name_required'
   | 'invalid_number'
+  | 'name_too_long'
+  | 'name_duplicated'
+  | 'interval_required'
+  | 'not_integer'
   // 警告(保存可)
   | 'odo_reversal'
   | 'tank_capacity_exceeded'
@@ -335,6 +339,121 @@ export function validateMaintenanceRecord(
         code: 'odo_reversal',
         field: 'odo',
         message: `現在の走行距離(${prev.toLocaleString()} km)より小さい値です。入力ミスの可能性があります`,
+      })
+    }
+  }
+
+  return buildResult(issues)
+}
+
+// ---------------------------------------------------------------------------
+// リマインダー(F-12): メンテ項目 / ルールの入力(S-10a)
+// ---------------------------------------------------------------------------
+
+/**
+ * ユーザー追加項目の名前の上限(S-10a)。
+ * メンテ入力(S-05)の種別チップが2行に膨らまない長さ。
+ * **UI の `maxLength` もこの定数を使うこと**(画面と判定で数字が食い違わないように)。
+ */
+export const MAX_ITEM_NAME_LENGTH = 20
+
+/** メンテ項目フォーム入力(S-10a。未入力は null/undefined) */
+export interface MaintenanceItemFormInput {
+  name?: string | null
+}
+
+export interface MaintenanceItemValidationContext {
+  /**
+   * 同一車両の既存項目名(アーカイブ済みも含める)。重複チェックに使う。
+   * 編集時は**自分自身の名前を除いて**渡すこと
+   */
+  existingNames?: readonly string[]
+}
+
+/**
+ * メンテ項目(§5.3b)の入力チェック(S-10a)。
+ * 名前は必須・20文字以内・同一車両内で重複不可(前後の空白は無視して比較する)。
+ */
+export function validateMaintenanceItem(
+  input: MaintenanceItemFormInput,
+  context: MaintenanceItemValidationContext = {},
+): ValidationResult {
+  const issues: ValidationIssue[] = []
+  const name = (input.name ?? '').trim()
+
+  if (name === '') {
+    issues.push({
+      level: 'error',
+      code: 'name_required',
+      field: 'name',
+      message: '項目名を入力してください',
+    })
+  } else if ([...name].length > MAX_ITEM_NAME_LENGTH) {
+    issues.push({
+      level: 'error',
+      code: 'name_too_long',
+      field: 'name',
+      message: `項目名は${MAX_ITEM_NAME_LENGTH}文字以内で入力してください`,
+    })
+  } else if ((context.existingNames ?? []).some((existing) => existing.trim() === name)) {
+    issues.push({
+      level: 'error',
+      code: 'name_duplicated',
+      field: 'name',
+      message: '同じ名前の項目がすでにあります',
+    })
+  }
+
+  return buildResult(issues)
+}
+
+/** リマインダールールフォーム入力(S-10a。未入力は null/undefined) */
+export interface ReminderRuleFormInput {
+  /** 距離間隔(km) */
+  intervalKm?: number | null
+  /** 期間間隔(月) */
+  intervalMonths?: number | null
+}
+
+/**
+ * リマインダールール(§5.4)の入力チェック(S-10a)。
+ * 距離・期間の**どちらか一方は必須**。どちらも正の数で、期間は月単位の整数。
+ */
+export function validateReminderRule(input: ReminderRuleFormInput): ValidationResult {
+  const issues: ValidationIssue[] = []
+  const km = input.intervalKm
+  const months = input.intervalMonths
+
+  if (isEmpty(km) && isEmpty(months)) {
+    issues.push({
+      level: 'error',
+      code: 'interval_required',
+      field: 'intervalKm',
+      message: '距離間隔(km)と期間間隔(ヶ月)のどちらか一方は入力してください',
+    })
+  }
+  if (!isEmpty(km) && km <= 0) {
+    issues.push({
+      level: 'error',
+      code: 'invalid_number',
+      field: 'intervalKm',
+      message: '距離間隔は1km以上で入力してください',
+    })
+  }
+  if (!isEmpty(months)) {
+    if (months <= 0) {
+      issues.push({
+        level: 'error',
+        code: 'invalid_number',
+        field: 'intervalMonths',
+        message: '期間間隔は1ヶ月以上で入力してください',
+      })
+    } else if (!Number.isInteger(months)) {
+      issues.push({
+        level: 'error',
+        code: 'not_integer',
+        field: 'intervalMonths',
+        message: '期間間隔は月単位の整数で入力してください',
       })
     }
   }

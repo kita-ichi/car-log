@@ -159,6 +159,57 @@ describe('maintenanceItemRepository', () => {
     expect(await maintenanceItems.getById(item.id)).toBeTruthy()
   })
 
+  it('discard: 記録が無い項目は完全に削除される(S-10a の「この項目を削除する」)', async () => {
+    const { vehicles, maintenanceItems, reminders } = setup()
+    const v = await vehicles.create({ name: 'ノート' })
+    const item = await maintenanceItems.create({ vehicleId: v.id, name: 'ベルト交換' })
+    await reminders.create({
+      vehicleId: v.id,
+      maintenanceType: 'other',
+      customItemId: item.id,
+      intervalKm: 50000,
+    })
+
+    expect(await maintenanceItems.discard(item.id)).toEqual({
+      deleted: true,
+      archived: false,
+      recordCount: 0,
+    })
+    expect(await maintenanceItems.getById(item.id)).toBeUndefined()
+    expect(await reminders.listByVehicle(v.id)).toEqual([])
+  })
+
+  it('discard: 記録がある項目はアーカイブされ、リマインダーだけ消える(履歴は残る)', async () => {
+    const { vehicles, maintenance, maintenanceItems, reminders } = setup()
+    const v = await vehicles.create({ name: 'ノート' })
+    const item = await maintenanceItems.create({ vehicleId: v.id, name: 'ベルト交換' })
+    await reminders.create({
+      vehicleId: v.id,
+      maintenanceType: 'other',
+      customItemId: item.id,
+      intervalKm: 50000,
+    })
+    const rec = await maintenance.create({
+      vehicleId: v.id,
+      type: 'other',
+      customItemId: item.id,
+      date: '2026-01-01',
+      odo: 50000,
+    })
+
+    expect(await maintenanceItems.discard(item.id)).toEqual({
+      deleted: false,
+      archived: true,
+      recordCount: 1,
+    })
+    expect(await reminders.listByVehicle(v.id)).toEqual([]) // もう知らせない
+    expect((await maintenanceItems.getById(item.id))?.isArchived).toBe(true)
+    // 履歴は残り、表示名も引ける
+    const kept = await maintenance.getById(rec.id)
+    expect(kept?.customItemId).toBe(item.id)
+    expect(kept?.typeLabel).toBe('ベルト交換')
+  })
+
   it('記録が無い項目は削除でき、その項目のリマインダーも一緒に消える', async () => {
     const { vehicles, maintenanceItems, reminders } = setup()
     const v = await vehicles.create({ name: 'ノート' })
