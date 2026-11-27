@@ -11,6 +11,8 @@ import { AppDatabase } from './database'
 import { createVehicleRepository } from './repositories/vehicleRepository'
 import { createFuelRecordRepository } from './repositories/fuelRecordRepository'
 import { createMaintenanceRepository } from './repositories/maintenanceRepository'
+import { createMaintenanceItemRepository } from './repositories/maintenanceItemRepository'
+import { createReminderRepository } from './repositories/reminderRepository'
 import { createSettingsRepository } from './repositories/settingsRepository'
 import { createExportService } from './exportService'
 import { CSV_BOM, backupToPhotoBytes, type BackupFile } from '../logic/export'
@@ -22,6 +24,8 @@ function setup() {
     vehicles: createVehicleRepository(database),
     fuelRecords: createFuelRecordRepository(database),
     maintenance: createMaintenanceRepository(database),
+    maintenanceItems: createMaintenanceItemRepository(database),
+    reminders: createReminderRepository(database),
     settings: createSettingsRepository(database),
   }
   return { ...repos, exporter: createExportService(repos) }
@@ -68,7 +72,7 @@ describe('exportService.exportBackupJson', () => {
     expect(payload.mimeType).toBe('application/json')
 
     const parsed = JSON.parse(payload.content) as BackupFile
-    expect(parsed.schemaVersion).toBe(3) // 3 = 写真の表示調整(F-22b)に対応
+    expect(parsed.schemaVersion).toBe(4) // 4 = リマインダー(F-12)に対応
     expect(parsed.exportedAt).toBe('2026-07-04T12:00:00.000Z')
 
     // 車両: アーカイブ済みも含めて2台、DBの実体と完全一致
@@ -103,6 +107,58 @@ describe('exportService.exportBackupJson', () => {
     expect(parsed.data.vehicles).toEqual([])
     expect(parsed.data.fuelRecords).toEqual([])
     expect(parsed.data.maintenanceRecords).toEqual([])
+    expect(parsed.data.maintenanceItems).toEqual([])
+    expect(parsed.data.reminderRules).toEqual([])
+  })
+})
+
+describe('exportService.exportBackupJson: リマインダー(F-12)', () => {
+  it('メンテ項目・リマインダールール・シード済みの印が含まれる', async () => {
+    const s = setup()
+    const { note, bike } = await seed(s)
+    const belt = await s.maintenanceItems.create({ vehicleId: note.id, name: 'ベルト交換' })
+    await s.reminders.ensureDefaultRules(note.id)
+    await s.reminders.create({
+      vehicleId: note.id,
+      maintenanceType: 'other',
+      customItemId: belt.id,
+      intervalKm: 50000,
+    })
+    await s.maintenance.create({
+      vehicleId: note.id,
+      type: 'other',
+      customItemId: belt.id,
+      date: '2026-07-02',
+      odo: 10450,
+      cost: 28000,
+    })
+
+    const payload = await s.exporter.exportBackupJson(new Date('2026-11-27T12:00:00.000Z'))
+    const parsed = JSON.parse(payload.content) as BackupFile
+
+    expect(parsed.data.maintenanceItems).toEqual(await s.maintenanceItems.listAll())
+    expect(parsed.data.reminderRules).toEqual(await s.reminders.listAll())
+    expect(parsed.data.reminderRules).toHaveLength(8) // 既定7件 + 追加項目1件
+    expect(parsed.data.settings.reminderSeededVehicleIds).toEqual([note.id])
+    expect(parsed.data.settings.reminderSeededVehicleIds).not.toContain(bike.id)
+
+    // 項目を使ったメンテ記録は項目IDを保っている(復元後に突き合わせできる)
+    const record = parsed.data.maintenanceRecords.find((r) => r.customItemId === belt.id)!
+    expect(record.typeLabel).toBe('ベルト交換')
+    expect(parsed.data.maintenanceItems.some((i) => i.id === record.customItemId)).toBe(true)
+  })
+
+  it('写真を含めないエクスポートでもリマインダーは含まれる', async () => {
+    const s = setup()
+    const { note } = await seed(s)
+    await s.reminders.ensureDefaultRules(note.id)
+
+    const payload = await s.exporter.exportBackupJson(new Date('2026-11-27T12:00:00.000Z'), {
+      includePhotos: false,
+    })
+    const parsed = JSON.parse(payload.content) as BackupFile
+    expect(parsed.includesPhotos).toBe(false)
+    expect(parsed.data.reminderRules).toHaveLength(7)
   })
 })
 

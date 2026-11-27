@@ -9,11 +9,15 @@
  */
 import {
   fuelRecordRepository,
+  maintenanceItemRepository,
   maintenanceRepository,
+  reminderRepository,
   settingsRepository,
   vehicleRepository,
   type FuelRecordRepository,
+  type MaintenanceItemRepository,
   type MaintenanceRepository,
+  type ReminderRepository,
   type SettingsRepository,
   type VehicleRepository,
 } from './repositories'
@@ -54,6 +58,10 @@ interface ExportServiceDeps {
   vehicles: VehicleRepository
   fuelRecords: FuelRecordRepository
   maintenance: MaintenanceRepository
+  /** ユーザー追加のメンテ項目(F-12)。リマインダーの対象の名前がここにある */
+  maintenanceItems: MaintenanceItemRepository
+  /** リマインダールール(F-12) */
+  reminders: ReminderRepository
   settings: SettingsRepository
 }
 
@@ -71,8 +79,8 @@ async function collectPhotoBackups(vehicles: VehicleRepository): Promise<Vehicle
 export function createExportService(deps: ExportServiceDeps) {
   return {
     /**
-     * JSONバックアップ(全車両〔アーカイブ含む〕・全記録・設定・愛車の写真)を生成し、
-     * 最終バックアップ日時(lastBackupAt)を記録する。
+     * JSONバックアップ(全車両〔アーカイブ含む〕・全記録・メンテ項目・リマインダー・
+     * 設定・愛車の写真)を生成し、最終バックアップ日時(lastBackupAt)を記録する。
      *
      * @param now テスト・ファイル名用の基準日時
      * @param options `{ includePhotos: false }` で写真を除いた軽いファイルにできる
@@ -82,15 +90,33 @@ export function createExportService(deps: ExportServiceDeps) {
       options: BackupJsonOptions = {},
     ): Promise<ExportPayload> {
       const includePhotos = options.includePhotos ?? true
-      const [vehicles, fuelRecords, maintenanceRecords, settings, vehiclePhotos] = await Promise.all([
+      const [
+        vehicles,
+        fuelRecords,
+        maintenanceRecords,
+        maintenanceItems,
+        reminderRules,
+        settings,
+        vehiclePhotos,
+      ] = await Promise.all([
         deps.vehicles.listAll(),
         deps.fuelRecords.listAll(),
         deps.maintenance.listAll(),
+        deps.maintenanceItems.listAll(),
+        deps.reminders.listAll(),
         deps.settings.getAppSettings(),
         includePhotos ? collectPhotoBackups(deps.vehicles) : Promise.resolve(undefined),
       ])
       const backup = buildBackup(
-        { vehicles, fuelRecords, maintenanceRecords, settings, vehiclePhotos },
+        {
+          vehicles,
+          fuelRecords,
+          maintenanceRecords,
+          maintenanceItems,
+          reminderRules,
+          settings,
+          vehiclePhotos,
+        },
         now.toISOString(),
       )
       const payload: ExportPayload = {
@@ -138,5 +164,7 @@ export const exportService = createExportService({
   vehicles: vehicleRepository,
   fuelRecords: fuelRecordRepository,
   maintenance: maintenanceRepository,
+  maintenanceItems: maintenanceItemRepository,
+  reminders: reminderRepository,
   settings: settingsRepository,
 })

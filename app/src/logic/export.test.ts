@@ -5,7 +5,14 @@
  *        金額なしの空欄、記録0件、複数車両、BOM・CRLF
  */
 import { describe, expect, it } from 'vitest'
-import type { AppSettings, FuelRecord, MaintenanceRecord, Vehicle } from '../types/models'
+import type {
+  AppSettings,
+  FuelRecord,
+  MaintenanceItem,
+  MaintenanceRecord,
+  ReminderRule,
+  Vehicle,
+} from '../types/models'
 import {
   BACKUP_FORMAT,
   BACKUP_SCHEMA_VERSION,
@@ -116,6 +123,55 @@ const maintMinimal: MaintenanceRecord = {
   cost: null,
 }
 
+/** ユーザー追加項目の記録(F-12。typeLabel は項目名の写し) */
+const maintCustom: MaintenanceRecord = {
+  id: 'm3',
+  createdAt: '2026-11-20T10:00:00.000Z',
+  updatedAt: '2026-11-20T10:00:00.000Z',
+  vehicleId: 'v1',
+  type: 'other',
+  customItemId: 'item1',
+  typeLabel: 'ベルト交換',
+  date: '2026-11-20',
+  odo: 52000,
+  cost: 28000,
+}
+
+/** ユーザー追加のメンテ項目(F-12 §5.3b) */
+const customItem: MaintenanceItem = {
+  id: 'item1',
+  createdAt: '2026-11-20T09:00:00.000Z',
+  updatedAt: '2026-11-20T09:00:00.000Z',
+  vehicleId: 'v1',
+  name: 'ベルト交換',
+  sortOrder: 0,
+  isArchived: false,
+}
+
+/** 既定種別のルール(距離・期間の両方) */
+const ruleBuiltin: ReminderRule = {
+  id: 'r1',
+  createdAt: '2026-11-27T09:00:00.000Z',
+  updatedAt: '2026-11-27T09:00:00.000Z',
+  vehicleId: 'v1',
+  maintenanceType: 'oil_change',
+  intervalKm: 5000,
+  intervalMonths: 6,
+  isEnabled: true,
+}
+
+/** ユーザー追加項目のルール(距離のみ・無効) */
+const ruleCustom: ReminderRule = {
+  id: 'r2',
+  createdAt: '2026-11-27T09:00:01.000Z',
+  updatedAt: '2026-11-27T09:00:01.000Z',
+  vehicleId: 'v1',
+  maintenanceType: 'other',
+  customItemId: 'item1',
+  intervalKm: 50000,
+  isEnabled: false,
+}
+
 const settings: AppSettings = {
   selectedVehicleId: 'v1',
   lastBackupAt: null,
@@ -125,7 +181,9 @@ const settings: AppSettings = {
 const fullData: BackupData = {
   vehicles: [vehicleFull, vehicleArchived],
   fuelRecords: [fuelFull, fuelMinimal],
-  maintenanceRecords: [maintFull, maintMinimal],
+  maintenanceRecords: [maintFull, maintMinimal, maintCustom],
+  maintenanceItems: [customItem],
+  reminderRules: [ruleBuiltin, ruleCustom],
   settings,
 }
 
@@ -163,6 +221,8 @@ describe('JSONバックアップ', () => {
       vehicles: [],
       fuelRecords: [],
       maintenanceRecords: [],
+      maintenanceItems: [],
+      reminderRules: [],
       settings: { selectedVehicleId: null, lastBackupAt: null, reminderSeededVehicleIds: [] },
     }
     const parsed = JSON.parse(serializeBackup(buildBackup(empty, '2026-07-04T12:00:00.000Z')))
@@ -199,8 +259,8 @@ describe('JSONバックアップ', () => {
     expect(parsed.data.vehicles[0].photoAdjust).toEqual(adjust)
   })
 
-  it('スキーマバージョンは 3(表示調整の追加で +1)', () => {
-    expect(BACKUP_SCHEMA_VERSION).toBe(3)
+  it('スキーマバージョンは 4(リマインダーの追加で +1)', () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(4)
   })
 
   it('旧バージョン(v1 / v2)のファイルもそのまま読める(photoAdjust は追加のみ)', () => {
@@ -220,6 +280,81 @@ describe('JSONバックアップ', () => {
     // 車両として読めて、調整値は「未設定」= 既定値(cover + center)として扱われる
     expect(parsed.data.vehicles[0].photoAdjust).toBeUndefined()
     expect(normalizePhotoAdjust(parsed.data.vehicles[0].photoAdjust)).toEqual(DEFAULT_PHOTO_ADJUST)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// リマインダー(F-12)のバックアップ — schemaVersion 4
+// ---------------------------------------------------------------------------
+
+describe('バックアップへのリマインダーの格納', () => {
+  it('メンテ項目・リマインダールールが往復で完全に復元できる', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(fullData, '2026-11-27T12:00:00.000Z')),
+    ) as BackupFile
+    expect(parsed.data.maintenanceItems).toEqual([customItem])
+    expect(parsed.data.reminderRules).toEqual([ruleBuiltin, ruleCustom])
+    // 距離のみ・無効のルールも形を保つ(任意項目はキーごと無い)
+    const custom = parsed.data.reminderRules[1]
+    expect(custom.customItemId).toBe('item1')
+    expect(custom.intervalMonths).toBeUndefined()
+    expect(custom.isEnabled).toBe(false)
+  })
+
+  it('ユーザー追加項目の記録は項目IDを保って書き出される(復元後も突き合わせできる)', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(fullData, '2026-11-27T12:00:00.000Z')),
+    ) as BackupFile
+    const record = parsed.data.maintenanceRecords.find((r) => r.id === 'm3')!
+    expect(record.customItemId).toBe('item1')
+    expect(record.typeLabel).toBe('ベルト交換')
+    // 項目IDは項目マスタに存在する(F-15 インポートでそのまま突き合わせられる)
+    expect(parsed.data.maintenanceItems.some((i) => i.id === record.customItemId)).toBe(true)
+  })
+
+  it('シード済みの印(reminderSeededVehicleIds)が設定に含まれる', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(fullData, '2026-11-27T12:00:00.000Z')),
+    ) as BackupFile
+    // これを復元しないと再シードでユーザーが削除した既定ルールが復活する
+    expect(parsed.data.settings.reminderSeededVehicleIds).toEqual(['v1', 'v2'])
+  })
+
+  it('項目もルールも無ければ空配列で書き出される', () => {
+    const data: BackupData = { ...fullData, maintenanceItems: [], reminderRules: [] }
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(data, '2026-11-27T12:00:00.000Z')),
+    ) as BackupFile
+    expect(parsed.data.maintenanceItems).toEqual([])
+    expect(parsed.data.reminderRules).toEqual([])
+  })
+
+  it('旧バージョン(v1〜v3)のファイルもそのまま読める(追加のみ)', () => {
+    // v3 相当のファイル = maintenanceItems / reminderRules / シード印が無い
+    const oldFile = {
+      format: BACKUP_FORMAT,
+      schemaVersion: 3,
+      exportedAt: '2026-08-28T12:00:00.000Z',
+      includesPhotos: false,
+      data: {
+        vehicles: [vehicleFull],
+        fuelRecords: [fuelFull],
+        maintenanceRecords: [maintMinimal], // 項目IDなしの「その他」
+        settings: { selectedVehicleId: 'v1', lastBackupAt: null },
+      },
+    }
+    const parsed = JSON.parse(JSON.stringify(oldFile)) as BackupFile
+    // 無いキーは「項目もルールも無い」として読む(?? [] で既定値にできる)
+    expect(parsed.data.maintenanceItems).toBeUndefined()
+    expect(parsed.data.reminderRules).toBeUndefined()
+    expect(parsed.data.maintenanceItems ?? []).toEqual([])
+    expect(parsed.data.reminderRules ?? []).toEqual([])
+    // 旧「その他」記録は分類なし(項目IDなし)として従来どおり読める
+    expect(parsed.data.maintenanceRecords[0].customItemId).toBeUndefined()
+    expect(parsed.data.maintenanceRecords[0].typeLabel).toBe('チェーン清掃')
+    // シード印が無いファイル = 未シード扱い(空配列)
+    expect(parsed.data.settings.reminderSeededVehicleIds).toBeUndefined()
+    expect(parsed.data.settings.reminderSeededVehicleIds ?? []).toEqual([])
   })
 })
 

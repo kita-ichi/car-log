@@ -11,7 +11,15 @@
  * この層はデータ取得(DB)・ダウンロード(UI)に依存しない。
  * 取得と保存日時の記録は db/exportService.ts、ダウンロードは ui/download.ts が担う。
  */
-import type { AppSettings, FuelRecord, MaintenanceRecord, Vehicle, VehiclePhoto } from '../types/models'
+import type {
+  AppSettings,
+  FuelRecord,
+  MaintenanceItem,
+  MaintenanceRecord,
+  ReminderRule,
+  Vehicle,
+  VehiclePhoto,
+} from '../types/models'
 import { base64ToBytes, bytesToBase64 } from './base64'
 import { maintenanceLabel } from './labels'
 
@@ -34,8 +42,16 @@ export const BACKUP_FORMAT = 'car-maintenance-app-backup' as const
  *      **旧バージョンのファイルもそのまま読める**: キーが無い = 調整なし = 既定値
  *      (cover + center)で、読み出し側の `normalizePhotoAdjust()` が吸収する。
  *      調整値は写真そのものではなく車両側に載るので、`vehiclePhotos` の形は v2 のまま
+ * - 4: リマインダー(F-12)に対応(2026-11-27)。`data.maintenanceItems`(ユーザー追加
+ *      項目)・`data.reminderRules` と、`settings.reminderSeededVehicleIds` が増えた。
+ *      メンテ記録には任意の `customItemId` が載る。
+ *      **旧バージョン(1〜3)のファイルもそのまま読める**: 新しい配列が無い = 項目も
+ *      ルールも無い(空配列として読む)、`customItemId` が無い 'other' 記録 =
+ *      分類なしのその他(従来どおり `typeLabel` で表示)。
+ *      ※インポート(F-15)は `settings.reminderSeededVehicleIds` も必ず復元すること —
+ *      復元しないと再シードが走り、ユーザーが削除した既定ルールが復活する
  */
-export const BACKUP_SCHEMA_VERSION = 3
+export const BACKUP_SCHEMA_VERSION = 4
 
 /**
  * バックアップに入れる写真1枚(F-22)。
@@ -62,7 +78,25 @@ export interface BackupData {
    */
   vehicles: Vehicle[]
   fuelRecords: FuelRecord[]
+  /**
+   * 全車両のメンテ記録。ユーザー追加項目の記録は `customItemId`(項目のID)を持ち、
+   * `maintenanceItems` の項目と対応する。
+   */
   maintenanceRecords: MaintenanceRecord[]
+  /**
+   * ユーザー追加のメンテ項目(§5.3b・F-12)。既定9種は含まない。
+   * **旧バージョン(v1〜v3)のファイルには無い** → 空配列として読む。
+   */
+  maintenanceItems: MaintenanceItem[]
+  /**
+   * リマインダールール(§5.4・F-12)。
+   * **旧バージョン(v1〜v3)のファイルには無い** → 空配列として読む。
+   */
+  reminderRules: ReminderRule[]
+  /**
+   * アプリ設定。`reminderSeededVehicleIds`(既定ルールのシード済みの印)を含むため、
+   * **インポート時はこれも復元する**(しないと削除した既定ルールが復活する)。
+   */
   settings: AppSettings
   /**
    * 愛車の写真(F-22)。**「写真を含めない」でエクスポートした場合はキーごと存在しない**。
