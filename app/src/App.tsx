@@ -1,6 +1,6 @@
 /**
  * アプリシェル: 画面ルーティング(自前・軽量)+ 共通UI(タブバー・トースト・車両切替シート)
- * 画面対応: docs/design/画面設計書.md(S-01〜S-09、S-11)
+ * 画面対応: docs/design/画面設計書.md(S-01〜S-11)
  */
 import { AppProvider, useApp } from './ui/AppContext'
 import { TabBar, Toast, VehicleSheet } from './ui/components'
@@ -11,6 +11,7 @@ import { MaintDetailScreen, MaintHistoryScreen, MaintNewScreen } from './ui/scre
 import { GraphScreen } from './ui/screens/GraphScreen'
 import { VehiclesScreen } from './ui/screens/VehiclesScreen'
 import { SettingsScreen } from './ui/screens/SettingsScreen'
+import { ReminderItemScreen, ReminderSettingsScreen } from './ui/screens/ReminderScreens'
 
 /** 起動失敗時のエラー画面(DBが開けない等。白画面のままにしない) */
 function InitErrorScreen() {
@@ -53,7 +54,8 @@ function CurrentScreen() {
     case 'fuel-detail':
       return <FuelDetailScreen id={route.id} key={route.id} />
     case 'maint-new':
-      return <MaintNewScreen />
+      // リマインダー(S-01 のバー / S-10a)から開いた場合は種別をプリセットし、✕ は呼び出し元へ戻す
+      return <MaintNewScreen preset={route.preset} from={route.from} />
     case 'maint-list':
       return <MaintHistoryScreen />
     case 'maint-detail':
@@ -64,6 +66,10 @@ function CurrentScreen() {
       return <VehiclesScreen openFormOnMount={route.openForm} />
     case 'settings':
       return <SettingsScreen />
+    case 'reminders':
+      return <ReminderSettingsScreen />
+    case 'reminder-item':
+      return <ReminderItemScreen ruleId={route.ruleId} key={route.ruleId ?? 'new'} />
   }
 }
 

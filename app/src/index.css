@@ -19,6 +19,10 @@
   --c-warn-ink: #8a5a00;
   --c-warn-bg: #fff4d6;
   --c-danger: #d23b4b;
+  /* 「超過」バッジ(5.16.2)。淡い赤地では --c-danger が 4.0:1 しか出ないため
+     地色つきの文字には必ず --c-danger-ink を使う(6.3:1) */
+  --c-danger-ink: #a32331;
+  --c-danger-bg: #fde7ea;
   --r-sm: 8px;
   --r-md: 12px;
   --r-lg: 20px;
@@ -44,6 +48,10 @@
   --ph-pad-edge: rgba(255, 255, 255, 0.14); /* 余白があるときの写真外周の内枠 */
   --ph-edit-bg: #0f1620; /* 写真調整シートの作業面 */
   --ph-grid: rgba(255, 255, 255, 0.22); /* 調整枠の三分割グリッド線 */
+
+  /* リマインダー(5.16) */
+  --rem-bar-h: 48px; /* ホームのバーは高さ固定。件数で変えない(CTAを動かさない) */
+  --rem-edge-w: 4px; /* ステータスエッジ(面ではなく線なのでアンバー例外) */
 }
 
 * {
@@ -307,6 +315,15 @@ body {
 .badge.sel {
   background: #e3edfb;
   color: var(--c-primary);
+}
+/* リマインダーのステータスバッジ(5.16.2)。出すのは overdue / soon だけ */
+.badge.overdue {
+  background: var(--c-danger-bg);
+  color: var(--c-danger-ink);
+}
+.badge.soon {
+  background: var(--c-warn-bg);
+  color: var(--c-warn-ink);
 }
 
 /* 空状態 */
@@ -1207,6 +1224,235 @@ body {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* ============ リマインダー(5.16) ============ */
+/* ホームのバー(5.16.3): 高さ48px固定・常に1行・白地・左4pxエッジ・行全体で1つのボタン。
+   body-pad の先頭に置くことで「48px + 直下の余白16px = 64px」になる(新しい余白例外を作らない)。
+   出現にアニメーションは付けない(CTAの位置が動く要素なので §7) */
+.rem-bar {
+  appearance: none;
+  border: 0;
+  font-family: inherit;
+  font-size: 15px;
+  color: var(--c-ink);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--rem-bar-h);
+  flex-shrink: 0;
+  padding: 0 12px 0 0;
+  border-radius: var(--r-md);
+  background: var(--c-surface);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+.rem-bar:active {
+  background: #f5f8fc;
+}
+.rem-bar .edge,
+.rem-row .edge {
+  width: var(--rem-edge-w);
+  align-self: stretch;
+  flex-shrink: 0;
+}
+/* エッジの右は12px(gap 8 + margin 4) */
+.rem-bar .edge {
+  margin-right: 4px;
+}
+.rem-bar.overdue .edge,
+.rem-row.overdue .edge {
+  background: var(--c-danger);
+}
+.rem-bar.soon .edge,
+.rem-row.soon .edge {
+  background: var(--c-accent);
+}
+/* アイコンは非テキストなので accent-deep でよい(文言は warn-ink。5.16.3) */
+.rem-bar.overdue .ic {
+  color: var(--c-danger);
+}
+.rem-bar.soon .ic {
+  color: var(--c-accent-deep);
+}
+.rem-bar .ic {
+  display: flex;
+  flex-shrink: 0;
+}
+/* 幅が足りないときに省略されるのはここだけ */
+.rem-bar .nm {
+  font-weight: 700;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rem-bar .st {
+  font-size: 13px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.rem-bar.overdue .st {
+  color: var(--c-danger);
+}
+.rem-bar.soon .st {
+  color: var(--c-warn-ink);
+}
+.rem-bar .act {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--c-primary);
+  flex-shrink: 0;
+}
+.rem-bar .chev {
+  color: #b6c2d0;
+  flex-shrink: 0;
+  display: flex;
+}
+
+/* 件数サマリ(S-10)。0件の種類は出さない・全部0なら行ごと非表示 */
+.rem-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 13px;
+  color: var(--c-sub);
+  padding: 0 4px;
+}
+.rem-summary .overdue {
+  color: var(--c-danger);
+  font-weight: 700;
+}
+.rem-summary .soon {
+  color: var(--c-warn-ink);
+  font-weight: 700;
+}
+.rem-summary .unknown {
+  color: var(--c-sub);
+}
+/* S-09 の設定行の件数(設定タブからでも状況が分かるよう色を付ける) */
+.rem-count.overdue {
+  color: var(--c-danger);
+  font-weight: 700;
+}
+.rem-count.soon {
+  color: var(--c-warn-ink);
+  font-weight: 700;
+}
+
+/* ルール行(5.16.4): 行本体タップ=編集 / 右端スイッチ=その場でオン切替 */
+.rem-row {
+  display: flex;
+  align-items: stretch;
+  background: var(--c-surface);
+  border-bottom: 1px solid var(--c-line);
+}
+.rem-row:last-child {
+  border-bottom: 0;
+}
+.rem-row-main {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  flex: 1;
+  min-width: 0;
+  min-height: 86px;
+  padding: 12px 0 12px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+.rem-row-main:active {
+  background: #f5f8fc;
+}
+.rem-row .r1 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rem-row .nm {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--c-ink);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* ok / unknown はバッジにしない(バッジ=注意が必要、の意味を保つ。5.16.2) */
+.rem-row .st-plain {
+  font-size: 13px;
+  color: var(--c-sub);
+  flex-shrink: 0;
+}
+.rem-row .r2,
+.rem-row .r3 {
+  font-size: 13px;
+  color: var(--c-sub);
+}
+.rem-row.overdue .r2 {
+  color: var(--c-danger);
+  font-weight: 700;
+}
+.rem-row.soon .r2 {
+  color: var(--c-warn-ink);
+  font-weight: 700;
+}
+/* スイッチのタップ領域52×48・行本体とは12px以上空ける(5.16.4) */
+.rem-row .sw-cell {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 16px 0 12px;
+}
+.rem-row .switch input {
+  height: 48px;
+  top: -8px;
+}
+/* 「+ 項目を追加」(ブルー文字。list の最終行) */
+.rem-add {
+  color: var(--c-primary);
+  font-weight: 700;
+}
+/* 画面末尾の注記 */
+.rem-note {
+  font-size: 12px;
+  color: var(--c-sub);
+  line-height: 1.7;
+  padding: 0 4px;
+  margin: 0;
+}
+/* S-10a: 候補チップ・クイック選択チップの見出し */
+.rem-chip-label {
+  font-size: 13px;
+  color: var(--c-sub);
+  font-weight: 700;
+  margin: 10px 0 6px;
+}
+.rem-chip-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.rem-chip-grid .chip {
+  min-height: 40px;
+}
+/* 項目名欄の直下のエラー(重複など。§0.2) */
+.field .err {
+  font-size: 13px;
+  color: var(--c-danger);
+  font-weight: 700;
+  margin-top: 4px;
 }
 
 /* グラフ */

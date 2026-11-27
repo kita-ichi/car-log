@@ -167,3 +167,37 @@ export const DownloadIcon = (p: IconProps) => (
     <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" />
   </Svg>
 )
+
+/**
+ * リマインダー「超過」(デザインガイド 5.16.6)。
+ * **円の内側を塗る**(ステータスの重さを形で表す)。感嘆符は地色で抜く
+ */
+export const AlertCircleIcon = ({ size = 24, className }: IconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    className={className}
+    aria-hidden="true"
+  >
+    <circle cx="12" cy="12" r="9" fill="currentColor" />
+    <path
+      d="M12 7.5v6"
+      stroke="#fff"
+      strokeWidth="2"
+      strokeLinecap="round"
+      /* 塗りの上なので線は白(バーの地色=白と同系。形で読めることを優先) */
+    />
+    <circle cx="12" cy="16.75" r="1.15" fill="#fff" />
+  </svg>
+)
+
+/** リマインダー「そろそろ」(デザインガイド 5.16.6)。三角+縦棒+点の線画(塗りなし) */
+export const AlertTriangleIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M12 4.2 21 19.5H3z" />
+    <path d="M12 10v3.6" />
+    <path d="M12 16.6h.01" />
+  </Svg>
+)
