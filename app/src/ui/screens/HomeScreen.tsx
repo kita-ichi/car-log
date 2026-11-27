@@ -6,11 +6,20 @@
  * 数値はすべて logic/ の純粋関数で計算(UI側で再実装しない)
  */
 import { useEffect, useMemo, useState } from 'react'
-import type { FuelRecord, MaintenanceRecord } from '../../types/models'
-import { fuelRecordRepository, maintenanceRepository } from '../../db/repositories'
+import type { FuelRecord, MaintenanceItem, MaintenanceRecord } from '../../types/models'
+import {
+  fuelRecordRepository,
+  maintenanceItemRepository,
+  maintenanceRepository,
+  reminderRepository,
+} from '../../db/repositories'
 import { calculateFuelStats, calculateMonthlyFuelCost } from '../../logic/fuelEconomy'
+import type { ReminderJudgement } from '../../logic/reminder'
+import { homeAlerts, pickHomeReminder } from '../../logic/reminderDisplay'
+import { maintenanceTargetLabel } from '../../logic/labels'
 import { useApp } from '../AppContext'
 import { ListAppBar } from '../components'
+import { ReminderBar } from '../reminders'
 import { FuelIcon, WrenchIcon } from '../icons'
 import { PhotoFill, firstUsableSize, usePhotoLoadState, useVehiclePhoto } from '../photo'
 import { HERO_FRAME } from '../../logic/photoEditor'
@@ -61,27 +70,47 @@ function Sparkline({ values }: { values: number[] }) {
   )
 }
 
+/** リマインダー判定の結果(ヒーローの数値と同じタイミングで1回だけ state に入れる) */
+interface ReminderState {
+  judgements: ReminderJudgement[]
+  /** 項目名の解決用(アーカイブ済みも含む) */
+  items: MaintenanceItem[]
+}
+
 export function HomeScreen() {
-  const { selectedVehicle, navigate } = useApp()
+  const { selectedVehicle, navigate, waitForReminderSeed } = useApp()
   const [records, setRecords] = useState<FuelRecord[]>([])
   const [maintenances, setMaintenances] = useState<MaintenanceRecord[]>([])
+  const [reminder, setReminder] = useState<ReminderState>({ judgements: [], items: [] })
 
   useEffect(() => {
     if (!selectedVehicle) return
     let cancelled = false
     void (async () => {
-      const [fuels, maints] = await Promise.all([
+      // 既定ルールの補完シード(§5.3c (1))を待ってから判定する。
+      // 燃費の数値とリマインダーを**同じ state 更新で描く**ことで、
+      // バーが後から挿入されて CTA が二度動くのを防ぐ(設計書 S-01 / 申し送り#8)
+      await waitForReminderSeed()
+      const [fuels, maints, status, items] = await Promise.all([
         fuelRecordRepository.listByVehicle(selectedVehicle.id, 'asc'),
         maintenanceRepository.listByVehicle(selectedVehicle.id),
+        reminderRepository.evaluateForVehicle(selectedVehicle.id),
+        maintenanceItemRepository.listByVehicle(selectedVehicle.id, { includeArchived: true }),
       ])
       if (cancelled) return
       setRecords(fuels)
       setMaintenances(maints.slice(0, 3))
+      setReminder({ judgements: status.judgements, items })
     })()
     return () => {
       cancelled = true
     }
-  }, [selectedVehicle])
+  }, [selectedVehicle, waitForReminderSeed])
+
+  // ホームに出すのは overdue / soon の最優先1件だけ。
+  // ok・未記録(unknown)は出さず、件数にも数えない(設計書 S-01)
+  const topReminder = useMemo(() => pickHomeReminder(reminder.judgements), [reminder.judgements])
+  const alertCount = useMemo(() => homeAlerts(reminder.judgements).length, [reminder.judgements])
 
   const stats = useMemo(() => calculateFuelStats(records), [records])
   const confirmed = useMemo(() => records.filter((r) => r.fuelEconomy !== null), [records])
@@ -168,6 +197,33 @@ export function HomeScreen() {
       </div>
 
       <div className="body-pad" style={{ flex: 1 }}>
+        {/* リマインダーバー(F-12 / 5.16.3): ヒーロー直下・48px固定。
+            該当1件は S-05(種別プリセット)、2件以上は S-10 へ */}
+        <ReminderBar
+          top={topReminder}
+          alertCount={alertCount}
+          label={
+            topReminder === null ? '' : maintenanceTargetLabel(topReminder.target, reminder.items)
+          }
+          onClick={() => {
+            if (topReminder === null) return
+            if (alertCount <= 1) {
+              navigate({
+                name: 'maint-new',
+                preset: {
+                  type: topReminder.target.type,
+                  ...(topReminder.target.customItemId
+                    ? { customItemId: topReminder.target.customItemId }
+                    : {}),
+                },
+                from: 'home',
+              })
+            } else {
+              navigate({ name: 'reminders' })
+            }
+          }}
+        />
+
         <div className="home-cta">
           <button className="btn primary xl" onClick={() => navigate({ name: 'fuel-new' })}>
             <FuelIcon size={24} />
