@@ -13,8 +13,15 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Vehicle } from '../types/models'
-import { settingsRepository, vehicleRepository } from '../db/repositories'
+import type { MaintenanceType, Vehicle } from '../types/models'
+import { reminderRepository, settingsRepository, vehicleRepository } from '../db/repositories'
+
+/** メンテ入力(S-05)を開くときの種別プリセット(リマインダーからの導線) */
+export interface MaintPreset {
+  type: MaintenanceType
+  /** ユーザー追加項目のときだけ(type: 'other' と組で使う) */
+  customItemId?: string
+}
 
 /** 画面定義(docs/design/画面設計書.md の S-xx に対応) */
 export type Route =
@@ -22,12 +29,20 @@ export type Route =
   | { name: 'fuel-new' } // S-02
   | { name: 'fuel-list' } // S-03
   | { name: 'fuel-detail'; id: string } // S-04
-  | { name: 'maint-new' } // S-05
+  /**
+   * S-05 メンテ入力。
+   * `preset` = 種別を選択済みで開く(ホームのリマインダーバー / S-10a の導線)。
+   * `from` = ✕ の戻り先(呼び出し元。既定は S-06 メンテ履歴)
+   */
+  | { name: 'maint-new'; preset?: MaintPreset; from?: 'home' | 'reminders' }
   | { name: 'maint-list' } // S-06
   | { name: 'maint-detail'; id: string } // S-06 詳細・編集
   | { name: 'graph' } // S-07
   | { name: 'vehicles'; openForm?: boolean } // S-08
   | { name: 'settings' } // S-09
+  | { name: 'reminders' } // S-10 リマインダー設定
+  /** S-10a 項目の追加・編集(全画面シート)。ruleId 省略 = 追加 */
+  | { name: 'reminder-item'; ruleId?: string }
 
 export type TabName = 'home' | 'fuel' | 'maint' | 'settings'
 
@@ -47,6 +62,8 @@ export const routeTab = (route: Route): TabName => {
       return 'maint'
     case 'vehicles':
     case 'settings':
+    case 'reminders':
+    case 'reminder-item':
       return 'settings'
   }
 }
@@ -56,7 +73,8 @@ export const isModalRoute = (route: Route): boolean =>
   route.name === 'fuel-new' ||
   route.name === 'fuel-detail' ||
   route.name === 'maint-new' ||
-  route.name === 'maint-detail'
+  route.name === 'maint-detail' ||
+  route.name === 'reminder-item'
 
 interface AppContextValue {
   /** 初期ロード(車両・選択状態の復元)完了か */
@@ -71,6 +89,13 @@ interface AppContextValue {
   selectVehicle: (id: string) => Promise<Vehicle | null>
   /** 車両の追加・編集・アーカイブ後に一覧を再読込する */
   refreshVehicles: () => Promise<Vehicle[]>
+  /**
+   * 起動時の既定ルール補完シード(F-12 §5.3c (1))の完了を待つ。
+   * ホーム(S-01)は**ヒーローの数値と同じタイミングでリマインダーバーを描く**ため、
+   * 自分のデータ読み込みと一緒にこれを待つ(CTAを二度動かさない)。
+   * 失敗しても reject しない(判定0件として描画を続ける)。
+   */
+  waitForReminderSeed: () => Promise<void>
   showToast: (message: string) => void
   toast: { message: string; visible: boolean }
   vehicleSheetOpen: boolean
@@ -89,6 +114,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState({ message: '', visible: false })
   const [vehicleSheetOpen, setVehicleSheetOpen] = useState(false)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  // 既定ルールの補完シードの完了通知(解決だけする promise。reject はしない)
+  const seedRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null)
+  if (seedRef.current === null) {
+    let resolve: () => void = () => {}
+    const promise = new Promise<void>((r) => {
+      resolve = r
+    })
+    seedRef.current = { promise, resolve }
+  }
+  const waitForReminderSeed = useCallback(() => seedRef.current!.promise, [])
 
   // 起動時: 車両一覧と選択中車両を復元。車両0台なら車両登録(S-08)から開始(オンボーディング)
   useEffect(() => {
@@ -121,6 +157,24 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       cancelled = true
     }
   }, [])
+
+  // 既定ルールの補完シード(F-12 §5.3c (1)): **F-12 実装前に登録済みの車両にも遡って**
+  // 一度だけ既定ルールを入れる。何度呼んでも二重にならない(印で管理)。
+  // 起動(ready)を待たせないために初期ロードの後に流し、失敗しても画面は壊さない。
+  useEffect(() => {
+    if (!ready && !initError) return
+    if (initError) {
+      seedRef.current?.resolve()
+      return
+    }
+    void reminderRepository
+      .ensureDefaultRulesForAllVehicles()
+      .catch((err) => {
+        // シードできなくても既存のルールでの判定は動く(白画面にしない)
+        console.error('リマインダー既定ルールの補完に失敗:', err)
+      })
+      .finally(() => seedRef.current?.resolve())
+  }, [ready, initError])
 
   const navigate = useCallback((next: Route) => {
     setRoute(next)
@@ -176,6 +230,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       selectedVehicle,
       selectVehicle,
       refreshVehicles,
+      waitForReminderSeed,
       showToast,
       toast,
       vehicleSheetOpen,
@@ -191,6 +246,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       selectedVehicle,
       selectVehicle,
       refreshVehicles,
+      waitForReminderSeed,
       showToast,
       toast,
       vehicleSheetOpen,

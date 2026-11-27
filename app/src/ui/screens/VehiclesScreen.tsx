@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from 'react'
 import type { FuelType, Vehicle, VehicleType } from '../../types/models'
-import { vehicleRepository } from '../../db/repositories'
+import { reminderRepository, vehicleRepository } from '../../db/repositories'
 import { validateVehicle } from '../../logic/validation'
 import { elapsedYearsMonths } from '../../logic/vehicleAge'
 import { useApp } from '../AppContext'
@@ -202,6 +202,14 @@ export function VehiclesScreen({ openFormOnMount }: { openFormOnMount?: boolean 
       let saved: Vehicle
       if (editing === 'new') {
         saved = await vehicleRepository.create(payload)
+        // 既定リマインダー(§6.2 の7項目)をこの車両にセットする(F-12 §5.3c (2))。
+        // 登録直後に S-10 を開いても既定の項目が並んでいるようにここで呼ぶ。
+        // 失敗しても車両の登録は成立させる(起動時の補完シードが後から入れる)
+        try {
+          await reminderRepository.ensureDefaultRules(saved.id)
+        } catch (err) {
+          console.error('リマインダー既定ルールのセットに失敗:', err)
+        }
       } else {
         saved = await vehicleRepository.update(editing.id, payload)
       }
