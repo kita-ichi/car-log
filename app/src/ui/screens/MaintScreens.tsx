@@ -1,13 +1,32 @@
 /**
  * S-05 メンテナンス入力 / S-06 メンテナンス履歴一覧(+詳細・編集)
- * - 種別はチップのグリッド選択。「その他」選択時は名称入力欄を追加表示
+ * - 種別はチップのグリッド選択(既定8種 + リマインダーのユーザー追加項目 + その他)。
+ *   **ユーザー追加項目は `customItemId` を付けて保存する**(これがリマインダーのリセット条件)
+ * - 「その他」(分類なし)選択時は名称入力欄を追加表示
  * - ODOヒントに「最新の給油記録: ◯km」
  * - バリデーションは validateMaintenanceRecord()(種別・ODO・日付必須。ODO警告は保存可)
  */
 import { useEffect, useMemo, useState } from 'react'
-import type { MaintenanceRecord, MaintenanceType, Vehicle } from '../../types/models'
-import { fuelRecordRepository, maintenanceRepository, vehicleRepository } from '../../db/repositories'
+import type {
+  MaintenanceItem,
+  MaintenanceRecord,
+  MaintenanceType,
+  Vehicle,
+} from '../../types/models'
+import {
+  fuelRecordRepository,
+  maintenanceItemRepository,
+  maintenanceRepository,
+  vehicleRepository,
+} from '../../db/repositories'
 import { validateMaintenanceRecord } from '../../logic/validation'
+import {
+  OTHER_CHIP_KEY,
+  isChipAvailable,
+  maintenanceChips,
+  visibleMaintenanceChips,
+} from '../../logic/maintenanceChips'
+import { maintenanceTargetKey } from '../../logic/reminder'
 import { useApp } from '../AppContext'
 import {
   ConfirmDialog,
@@ -18,29 +37,15 @@ import {
   WarnChips,
 } from '../components'
 import { ChevronRightIcon } from '../icons'
-import {
-  MAINTENANCE_TYPE_LABELS,
-  fmtDateFull,
-  fmtKm,
-  fmtYen,
-  maintenanceLabel,
-  todayString,
-} from '../format'
-
-const TYPE_ORDER: MaintenanceType[] = [
-  'oil_change',
-  'oil_filter',
-  'tire_change',
-  'tire_rotation',
-  'shaken',
-  'legal_inspection',
-  'battery',
-  'wiper',
-  'other',
-]
+import { fmtDateFull, fmtKm, fmtYen, maintenanceLabel, todayString } from '../format'
 
 interface FormState {
   type: MaintenanceType | null
+  /**
+   * ユーザー追加項目のID(§5.3b)。**これを付けないとリマインダーがリセットされない**。
+   * 分類なしの「その他」と既定種別では null
+   */
+  customItemId: string | null
   typeLabel: string
   date: string
   odo: string
@@ -51,12 +56,22 @@ interface FormState {
 
 const toNum = (s: string): number | null => (s.trim() === '' ? null : Number(s))
 
+/** フォームの選択状態をチップのキーに変換する(未選択は null) */
+const selectedChipKey = (form: FormState): string | null =>
+  form.type === null
+    ? null
+    : maintenanceTargetKey({
+        type: form.type,
+        ...(form.customItemId ? { customItemId: form.customItemId } : {}),
+      })
+
 /** フォーム本体(S-05 / 詳細・編集で共通) */
 function MaintFormFields({
   form,
   setForm,
   latestFuelOdo,
   fixedVehicle,
+  items,
 }: {
   form: FormState
   setForm: React.Dispatch<React.SetStateAction<FormState>>
@@ -64,7 +79,11 @@ function MaintFormFields({
   latestFuelOdo: number | null
   /** 編集時(S-06 詳細): 記録の車両を表示専用で出す(切り替え不可)。新規時は undefined */
   fixedVehicle?: Vehicle | null
+  /** この記録の車両のユーザー追加項目(§5.3b)。チップとして既定8種の後に並べる */
+  items: MaintenanceItem[]
 }) {
+  /** チップが16個を超えたときに全部出すか(同画面内で展開。閉じる操作は不要) */
+  const [chipsExpanded, setChipsExpanded] = useState(false)
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
 
@@ -77,6 +96,13 @@ function MaintFormFields({
     [form.type, form.date, form.odo, form.cost, latestFuelOdo],
   )
 
+  const chips = useMemo(() => maintenanceChips(items), [items])
+  const selectedKey = selectedChipKey(form)
+  const { visible, hiddenCount } = visibleMaintenanceChips(chips, {
+    expanded: chipsExpanded,
+    selectedKey,
+  })
+
   return (
     <>
       <TargetVehicleRow vehicle={fixedVehicle} />
@@ -86,20 +112,34 @@ function MaintFormFields({
           種別 <span style={{ color: 'var(--c-danger)' }}>*</span>
         </h2>
         <div className="typegrid">
-          {TYPE_ORDER.map((t) => (
+          {visible.map((chip) => (
             <button
-              key={t}
+              key={chip.key}
               type="button"
-              className={`chip${form.type === t ? ' active' : ''}`}
-              onClick={() => set('type', t)}
+              className={`chip${selectedKey === chip.key ? ' active' : ''}`}
+              onClick={() =>
+                setForm((f) => ({
+                  ...f,
+                  type: chip.type,
+                  customItemId: chip.customItemId ?? null,
+                  // 分類なしの「その他」以外に切り替えたら自由記述の名称は捨てる
+                  typeLabel: chip.key === OTHER_CHIP_KEY ? f.typeLabel : '',
+                }))
+              }
             >
-              {MAINTENANCE_TYPE_LABELS[t]}
+              {chip.label}
             </button>
           ))}
+          {hiddenCount > 0 && (
+            <button type="button" className="chip" onClick={() => setChipsExpanded(true)}>
+              + ほか{hiddenCount}件を表示
+            </button>
+          )}
         </div>
       </div>
 
-      {form.type === 'other' && (
+      {/* 名称欄は「分類なしのその他」のときだけ。追加項目のチップでは項目名が自動で入る */}
+      {form.type === 'other' && form.customItemId === null && (
         <div className="field">
           <label htmlFor="m-typelabel">名称(その他)</label>
           <input
@@ -206,10 +246,20 @@ const missingNote = (form: FormState): string | null => {
 
 /* ================================================== S-05 メンテナンス入力 */
 
-export function MaintNewScreen() {
+export function MaintNewScreen({
+  preset,
+  from,
+}: {
+  /** 種別を選択済みで開く(ホームのリマインダーバー / S-10a の「前回の実施を記録する」) */
+  preset?: { type: MaintenanceType; customItemId?: string }
+  /** ✕ の戻り先(呼び出し元)。省略時は S-06 メンテ履歴 */
+  from?: 'home' | 'reminders'
+}) {
   const { selectedVehicle, navigate, showToast } = useApp()
   const [form, setForm] = useState<FormState>({
-    type: null,
+    // リマインダーから開いた場合は種別をプリセット(他のチップに変更可・ロックしない)
+    type: preset?.type ?? null,
+    customItemId: preset?.customItemId ?? null,
     typeLabel: '',
     date: todayString(),
     odo: '',
@@ -218,19 +268,41 @@ export function MaintNewScreen() {
     memo: '',
   })
   const [latestFuelOdo, setLatestFuelOdo] = useState<number | null>(null)
+  const [items, setItems] = useState<MaintenanceItem[]>([])
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!selectedVehicle) return
     let cancelled = false
     void (async () => {
-      const latest = await fuelRecordRepository.latestByVehicle(selectedVehicle.id)
-      if (!cancelled) setLatestFuelOdo(latest?.odo ?? null)
+      const [latest, list] = await Promise.all([
+        fuelRecordRepository.latestByVehicle(selectedVehicle.id),
+        // アーカイブ済みは選択肢に出さない(§5.3c (5))
+        maintenanceItemRepository.listByVehicle(selectedVehicle.id),
+      ])
+      if (cancelled) return
+      setLatestFuelOdo(latest?.odo ?? null)
+      setItems(list)
+      // 車両を切り替えたとき、選択中のチップが新しい車両に無ければ選択を解除する
+      // (保存ボタンも無効に戻る。デザインガイド5.14 と同じ流儀)
+      setForm((f) => {
+        const key = selectedChipKey(f)
+        if (key === null || isChipAvailable(maintenanceChips(list), key)) return f
+        return { ...f, type: null, customItemId: null, typeLabel: '' }
+      })
     })()
     return () => {
       cancelled = true
     }
   }, [selectedVehicle])
+
+  /** ✕ の戻り先: 呼び出し元(ホーム / S-10)。既定は S-06 */
+  const closeRoute = () =>
+    from === 'home'
+      ? navigate({ name: 'home' })
+      : from === 'reminders'
+        ? navigate({ name: 'reminders' })
+        : navigate({ name: 'maint-list' })
 
   if (!selectedVehicle) return null
 
@@ -246,13 +318,20 @@ export function MaintNewScreen() {
       await maintenanceRepository.create({
         vehicleId: selectedVehicle.id,
         type: form.type!,
-        typeLabel: form.type === 'other' ? form.typeLabel.trim() || undefined : undefined,
+        // ユーザー追加項目はIDで保存する(これがリマインダーのリセット条件。§5.3c ハマりどころ)。
+        // typeLabel は項目名が自動で入るので渡さない
+        customItemId: form.customItemId ?? undefined,
+        typeLabel:
+          form.type === 'other' && form.customItemId === null
+            ? form.typeLabel.trim() || undefined
+            : undefined,
         date: form.date,
         odo: toNum(form.odo)!,
         cost: toNum(form.cost),
         shopName: form.shopName.trim() || undefined,
         memo: form.memo.trim() || undefined,
       })
+      // リマインダーは次回目安が自動で更新されるため、追加の確認やリセット操作は不要
       showToast('メンテ記録を保存しました')
       navigate({ name: 'maint-list' })
     } catch (err) {
@@ -265,13 +344,14 @@ export function MaintNewScreen() {
 
   return (
     <section className="screen">
-      <ModalAppBar
-        title="メンテを記録"
-        icon="close"
-        onClose={() => navigate({ name: 'maint-list' })}
-      />
+      <ModalAppBar title="メンテを記録" icon="close" onClose={closeRoute} />
       <div className="body-pad" style={{ gap: 12 }}>
-        <MaintFormFields form={form} setForm={setForm} latestFuelOdo={latestFuelOdo} />
+        <MaintFormFields
+          form={form}
+          setForm={setForm}
+          latestFuelOdo={latestFuelOdo}
+          items={items}
+        />
       </div>
       <div className="savebar">
         <button
@@ -296,6 +376,7 @@ export function MaintDetailScreen({ id }: { id: string }) {
   const [vehicle, setVehicle] = useState<Vehicle | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
   const [latestFuelOdo, setLatestFuelOdo] = useState<number | null>(null)
+  const [items, setItems] = useState<MaintenanceItem[]>([])
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -307,16 +388,24 @@ export function MaintDetailScreen({ id }: { id: string }) {
         if (!rec) navigate({ name: 'maint-list' })
         return
       }
-      const [latest, veh] = await Promise.all([
+      const [latest, veh, list] = await Promise.all([
         fuelRecordRepository.latestByVehicle(rec.vehicleId),
         vehicleRepository.getById(rec.vehicleId),
+        // チップは**この記録の車両**の項目(選択中車両ではない)
+        maintenanceItemRepository.listByVehicle(rec.vehicleId),
       ])
       if (cancelled) return
+      // 項目を削除(アーカイブ)した後はチップが無い。その場合は「その他」+ typeLabel で
+      // 記録の内容を失わないように表示する(S-05「編集時」)
+      const chipExists =
+        rec.customItemId !== undefined && list.some((item) => item.id === rec.customItemId)
       setRecord(rec)
       setVehicle(veh ?? null)
       setLatestFuelOdo(latest?.odo ?? null)
+      setItems(list)
       setForm({
         type: rec.type,
+        customItemId: chipExists ? rec.customItemId! : null,
         typeLabel: rec.typeLabel ?? '',
         date: rec.date,
         odo: String(rec.odo),
@@ -353,9 +442,15 @@ export function MaintDetailScreen({ id }: { id: string }) {
     try {
       await maintenanceRepository.update(record.id, {
         type: form.type!,
+        // 項目のチップを選び直したら付け替え、既定種別・分類なしに変えたら null でクリア
+        customItemId: form.customItemId,
         // 空欄 = null で「クリア」。undefined は「変更なし」になり旧値が残るので使わない。
         // 種別を「その他」→ 他種別に変えた場合も null で旧ラベルを確実に消す
-        typeLabel: form.type === 'other' ? form.typeLabel.trim() || null : null,
+        // (追加項目を選んだ場合は項目名がリポジトリ側で自動で入る)
+        typeLabel:
+          form.type === 'other' && form.customItemId === null
+            ? form.typeLabel.trim() || null
+            : null,
         date: form.date,
         odo: toNum(form.odo)!,
         cost: toNum(form.cost),
@@ -400,6 +495,7 @@ export function MaintDetailScreen({ id }: { id: string }) {
           }
           latestFuelOdo={latestFuelOdo}
           fixedVehicle={vehicle}
+          items={items}
         />
         <button className="btn danger-text" onClick={() => setConfirmDelete(true)}>
           この記録を削除する
