@@ -113,6 +113,14 @@ export function addMonths(date: string, months: number): string | null {
 }
 
 /**
+ * 端末ローカルの今日 'YYYY-MM-DD'(判定の既定の基準日)。
+ * UTC ではなく端末のローカル日付で数える(ユーザーの「今日」と一致させる)。
+ */
+export function localToday(now: Date = new Date()): string {
+  return formatDate(now.getFullYear(), now.getMonth() + 1, now.getDate())
+}
+
+/**
  * from → to の日数差(to が未来なら正)。どちらかが不正な日付なら null。
  *
  * 暦日の差で数える(時刻・タイムゾーン・夏時間に左右されないよう UTC で引く)。

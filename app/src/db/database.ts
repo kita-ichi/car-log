@@ -1,5 +1,12 @@
 import Dexie, { type Table } from 'dexie'
-import type { FuelRecord, MaintenanceRecord, Vehicle, VehiclePhoto } from '../types/models'
+import type {
+  FuelRecord,
+  MaintenanceItem,
+  MaintenanceRecord,
+  ReminderRule,
+  Vehicle,
+  VehiclePhoto,
+} from '../types/models'
 
 /** settings テーブルのキーバリューエントリ */
 export interface SettingEntry {
@@ -26,6 +33,10 @@ export class AppDatabase extends Dexie {
   settings!: Table<SettingEntry, string>
   /** 愛車の写真(F-22)。車両と 1:1。一覧取得で画像を読み込まないよう本体と分離している */
   vehiclePhotos!: Table<VehiclePhoto, string>
+  /** ユーザー追加のメンテ項目(F-12 §5.3b)。既定9種は入らない */
+  maintenanceItems!: Table<MaintenanceItem, string>
+  /** リマインダールール(F-12 §5.4)。車両 × 項目につき1件 */
+  reminderRules!: Table<ReminderRule, string>
 
   constructor(name = 'car-maintenance-db') {
     super(name)
@@ -57,6 +68,20 @@ export class AppDatabase extends Dexie {
     //     として扱うため、**データ変換が不要**(= 既存の写真の見え方は変わらない)
     //   - v2 で Vehicle.photoUpdatedAt を足したときと同じ扱い(上のコメント参照)
     // インデックスが必要になったときは、この下に version(3) を追記すること。
+
+    // v3: リマインダー(F-12)用テーブルを追加(2026-11-27)
+    //   - **追加のみ**。既存テーブル(vehicles / fuelRecords / maintenanceRecords /
+    //     settings / vehiclePhotos)の定義は v1・v2 からそのまま引き継がれるため、
+    //     既存の実データは一切変換されない(既存ユーザーのメンテ記録は無変更で v3 に上がる)
+    //   - 新規テーブルの作成にデータ変換は不要なので upgrade() は書かない
+    //   - `MaintenanceRecord.customItemId`(ユーザー追加項目のID)は**非インデックス**。
+    //     判定は「対象車両の記録を vehicleId の索引で読んでからメモリ上で突き合わせる」
+    //     方式なので索引が不要で、既存行の再索引も発生しない
+    //     (キーを持たない既存の 'other' 記録は「分類なしのその他」として従来どおり表示される)
+    this.version(3).stores({
+      maintenanceItems: 'id, vehicleId',
+      reminderRules: 'id, vehicleId',
+    })
   }
 }
 

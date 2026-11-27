@@ -19,6 +19,22 @@ export const MAINTENANCE_TYPE_LABELS: Record<MaintenanceType, string> = {
   other: 'その他',
 }
 
+/**
+ * 既定9種の並び順(リポジトリの一覧順の基準)。
+ * `MAINTENANCE_TYPE_LABELS` の定義順と同じで、'other' は末尾。
+ */
+export const MAINTENANCE_TYPE_ORDER: readonly MaintenanceType[] = [
+  'oil_change',
+  'oil_filter',
+  'tire_change',
+  'tire_rotation',
+  'shaken',
+  'legal_inspection',
+  'battery',
+  'wiper',
+  'other',
+]
+
 /** メンテ記録の表示名(その他は typeLabel を優先) */
 export const maintenanceLabel = (type: MaintenanceType, typeLabel?: string): string =>
   type === 'other' && typeLabel ? typeLabel : MAINTENANCE_TYPE_LABELS[type]

@@ -7,7 +7,13 @@ import type { AppSettings } from '../../types/models'
 
 const KEY_SELECTED_VEHICLE_ID = 'selectedVehicleId'
 const KEY_LAST_BACKUP_AT = 'lastBackupAt'
-const KEY_REMINDER_SEEDED_VEHICLE_IDS = 'reminderSeededVehicleIds'
+
+/**
+ * 既定リマインダールールをシード済みの車両ID一覧を入れるキー(F-12)。
+ * `reminderRepository.ensureDefaultRules()` が同一トランザクションで
+ * 読み書きするため、キー名はここから共有する。
+ */
+export const KEY_REMINDER_SEEDED_VEHICLE_IDS = 'reminderSeededVehicleIds'
 
 export function createSettingsRepository(database: AppDatabase) {
   return {

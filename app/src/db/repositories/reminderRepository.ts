@@ -1,0 +1,371 @@
+/**
+ * リマインダールールのリポジトリ(§5.4 ReminderRule / F-12 / 画面 S-10・S-01)
+ *
+ * - ルールは「車両 × 項目」につき1件(同じ対象のルールは重複して作れない)
+ * - 対象は既定9種(`maintenanceType`)か、ユーザー追加項目
+ *   (`maintenanceType: 'other'` + `customItemId` → §5.3b MaintenanceItem)
+ * - 判定(次回目安・ステータス)は保存しない。`evaluateForVehicle()` が
+ *   `logic/reminder.ts` の純粋関数で都度計算する
+ */
+import { db, type AppDatabase } from '../database'
+import type { MaintenanceType, ReminderRule } from '../../types/models'
+import {
+  DEFAULT_REMINDER_RULES,
+  estimateCurrentOdo,
+  evaluateReminders,
+  localToday,
+  maintenanceTargetKey,
+  ruleTarget,
+  summarizeReminders,
+  type ReminderJudgement,
+  type ReminderSummary,
+} from '../../logic/reminder'
+import { MAINTENANCE_TYPE_ORDER } from '../../logic/labels'
+import { assertNumber, newId, nowIso, stripAbsent, toUpdatePatch } from './helpers'
+import { createFuelRecordRepository } from './fuelRecordRepository'
+import { createMaintenanceRepository } from './maintenanceRepository'
+import { KEY_REMINDER_SEEDED_VEHICLE_IDS } from './settingsRepository'
+
+/** ルールの新規作成入力 */
+export interface ReminderRuleInput {
+  vehicleId: string
+  /** 対象のメンテ種別。ユーザー追加項目なら 'other' */
+  maintenanceType: MaintenanceType
+  /** maintenanceType === 'other' のときは必須(その項目のID) */
+  customItemId?: string | null
+  /** 距離間隔(km)。intervalMonths と少なくとも一方は必須 */
+  intervalKm?: number | null
+  /** 期間間隔(月・整数) */
+  intervalMonths?: number | null
+  /** 省略時 true */
+  isEnabled?: boolean
+}
+
+/**
+ * 編集可能なフィールド。
+ * 任意項目(customItemId / intervalKm / intervalMonths)は null 指定で
+ * 「クリア(値の削除)」、undefined(キー省略)で「変更なし」(§update系の共通契約)。
+ *
+ * 対象を既定種別に変えた場合(`maintenanceType` が 'other' 以外)は
+ * `customItemId` を自動でクリアする。
+ */
+export interface ReminderRuleUpdate {
+  maintenanceType?: MaintenanceType
+  customItemId?: string | null
+  intervalKm?: number | null
+  intervalMonths?: number | null
+  isEnabled?: boolean
+}
+
+/** null 指定で「キー削除」扱いにする任意項目 */
+const CLEARABLE_KEYS = ['customItemId', 'intervalKm', 'intervalMonths'] as const
+
+/** 車両1台のリマインダー判定結果(S-01 ホーム・S-10 設定一覧) */
+export interface VehicleReminderStatus {
+  vehicleId: string
+  /** 判定の基準日 'YYYY-MM-DD' */
+  today: string
+  /** 判定に使った現在ODO(§6.2 の推定。null = 距離判定不可) */
+  currentOdo: number | null
+  /** 有効なルールの判定結果(緊急度順) */
+  judgements: ReminderJudgement[]
+  /** ステータス別の件数 */
+  summary: ReminderSummary
+}
+
+/** 一覧の並び: 既定9種の定義順 → ユーザー追加項目(作成順) */
+function byTypeOrder(a: ReminderRule, b: ReminderRule): number {
+  const rank = (rule: ReminderRule): number => {
+    // ユーザー追加項目(other + customItemId)は既定種別の後ろにまとめる
+    if (rule.customItemId) return MAINTENANCE_TYPE_ORDER.length
+    const index = MAINTENANCE_TYPE_ORDER.indexOf(rule.maintenanceType)
+    return index < 0 ? MAINTENANCE_TYPE_ORDER.length : index
+  }
+  return rank(a) - rank(b) || a.createdAt.localeCompare(b.createdAt)
+}
+
+/** 間隔の不変条件チェック(§6.1 不正データはこの層で弾く) */
+function assertIntervals(values: { intervalKm?: number | null; intervalMonths?: number | null }): void {
+  assertNumber('intervalKm', values.intervalKm, { greaterThan: 0, nullable: true })
+  assertNumber('intervalMonths', values.intervalMonths, { greaterThan: 0, nullable: true })
+  // 期間は月単位の整数のみ(次回目安日の算出 addMonths が月数の整数を前提にしている)
+  if (
+    values.intervalMonths !== undefined &&
+    values.intervalMonths !== null &&
+    !Number.isInteger(values.intervalMonths)
+  ) {
+    throw new Error(`intervalMonths は月単位の整数で指定してください: ${values.intervalMonths}`)
+  }
+}
+
+export function createReminderRepository(database: AppDatabase) {
+  const fuelRecords = createFuelRecordRepository(database)
+  const maintenance = createMaintenanceRepository(database)
+
+  /** 対象(種別 / ユーザー追加項目)の整合性チェック */
+  async function assertTarget(
+    maintenanceType: MaintenanceType,
+    customItemId: string | undefined,
+    vehicleId: string,
+  ): Promise<void> {
+    if (maintenanceType === 'other') {
+      if (!customItemId) {
+        throw new Error(
+          '「その他」をリマインダーの対象にするには項目(customItemId)を指定してください',
+        )
+      }
+      const item = await database.maintenanceItems.get(customItemId)
+      if (!item) throw new Error(`メンテ項目が見つかりません: ${customItemId}`)
+      if (item.vehicleId !== vehicleId) {
+        throw new Error('他の車両のメンテ項目はリマインダーの対象にできません')
+      }
+    } else if (customItemId) {
+      throw new Error('既定の種別に customItemId は指定できません')
+    }
+  }
+
+  /** 同じ対象のルールが既にないか(1車両 × 1項目で1件) */
+  async function assertTargetAvailable(
+    vehicleId: string,
+    maintenanceType: MaintenanceType,
+    customItemId: string | undefined,
+    exceptId?: string,
+  ): Promise<void> {
+    const key = maintenanceTargetKey({ type: maintenanceType, customItemId })
+    const existing = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
+    if (existing.some((rule) => rule.id !== exceptId && maintenanceTargetKey(ruleTarget(rule)) === key)) {
+      throw new Error('この項目のリマインダーはすでにあります')
+    }
+  }
+
+  const repository = {
+    /** ルールを追加して追加後のエンティティを返す(S-10) */
+    async create(input: ReminderRuleInput): Promise<ReminderRule> {
+      assertIntervals(input)
+      const customItemId = input.customItemId ?? undefined
+      if (input.intervalKm == null && input.intervalMonths == null) {
+        throw new Error('距離間隔(km)と期間間隔(月)のどちらか一方は必須です')
+      }
+      const now = nowIso()
+      return database.transaction(
+        'rw',
+        database.reminderRules,
+        database.maintenanceItems,
+        async () => {
+          await assertTarget(input.maintenanceType, customItemId, input.vehicleId)
+          await assertTargetAvailable(input.vehicleId, input.maintenanceType, customItemId)
+          const rule: ReminderRule = {
+            id: newId(),
+            createdAt: now,
+            updatedAt: now,
+            vehicleId: input.vehicleId,
+            maintenanceType: input.maintenanceType,
+            isEnabled: input.isEnabled ?? true,
+            ...stripAbsent({
+              customItemId,
+              intervalKm: input.intervalKm,
+              intervalMonths: input.intervalMonths,
+            }),
+          }
+          await database.reminderRules.add(rule)
+          return rule
+        },
+      )
+    },
+
+    async getById(id: string): Promise<ReminderRule | undefined> {
+      return database.reminderRules.get(id)
+    },
+
+    /**
+     * 車両のルール一覧(既定種別の定義順 → ユーザー追加項目)。
+     * **無効(isEnabled: false)のルールも含む**(S-10 は有効/無効を切り替える画面)。
+     */
+    async listByVehicle(vehicleId: string): Promise<ReminderRule[]> {
+      const rules = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
+      return rules.sort(byTypeOrder)
+    },
+
+    /** 全車両のルール(エクスポート用・F-11)。車両ID → 並び順 */
+    async listAll(): Promise<ReminderRule[]> {
+      const rules = await database.reminderRules.toArray()
+      return rules.sort((a, b) => a.vehicleId.localeCompare(b.vehicleId) || byTypeOrder(a, b))
+    },
+
+    /** ルールを更新して更新後のエンティティを返す(S-10) */
+    async update(id: string, patch: ReminderRuleUpdate): Promise<ReminderRule> {
+      assertIntervals(patch)
+      return database.transaction(
+        'rw',
+        database.reminderRules,
+        database.maintenanceItems,
+        async () => {
+          const current = await database.reminderRules.get(id)
+          if (!current) throw new Error(`リマインダーが見つかりません: ${id}`)
+
+          const maintenanceType = patch.maintenanceType ?? current.maintenanceType
+          // 既定種別に変えたら項目IDは意味を失うので自動でクリアする
+          const customItemId =
+            maintenanceType !== 'other'
+              ? undefined
+              : patch.customItemId === undefined
+                ? current.customItemId
+                : (patch.customItemId ?? undefined)
+          const intervalKm =
+            patch.intervalKm === undefined ? current.intervalKm : (patch.intervalKm ?? undefined)
+          const intervalMonths =
+            patch.intervalMonths === undefined
+              ? current.intervalMonths
+              : (patch.intervalMonths ?? undefined)
+          if (intervalKm == null && intervalMonths == null) {
+            throw new Error('距離間隔(km)と期間間隔(月)のどちらか一方は必須です')
+          }
+
+          await assertTarget(maintenanceType, customItemId, current.vehicleId)
+          if (maintenanceTargetKey({ type: maintenanceType, customItemId }) !==
+            maintenanceTargetKey(ruleTarget(current))) {
+            await assertTargetAvailable(current.vehicleId, maintenanceType, customItemId, id)
+          }
+
+          // null=クリア / undefined=変更なし の契約を Dexie パッチへ変換
+          const changes = toUpdatePatch(
+            {
+              maintenanceType: patch.maintenanceType,
+              // 自動クリアを効かせるため、算出後の値を null/値 で渡す
+              customItemId: customItemId ?? null,
+              intervalKm: intervalKm ?? null,
+              intervalMonths: intervalMonths ?? null,
+              isEnabled: patch.isEnabled,
+              updatedAt: nowIso(),
+            },
+            CLEARABLE_KEYS,
+          ) as Partial<ReminderRule>
+          await database.reminderRules.update(id, changes)
+          return (await database.reminderRules.get(id))!
+        },
+      )
+    },
+
+    /** 有効 / 無効を切り替える(S-10 のトグル) */
+    async setEnabled(id: string, isEnabled: boolean): Promise<ReminderRule> {
+      return repository.update(id, { isEnabled })
+    },
+
+    /** ルールを削除する。**削除したルールはシードで復活しない** */
+    async remove(id: string): Promise<void> {
+      await database.reminderRules.delete(id)
+    },
+
+    // -----------------------------------------------------------------------
+    // 既定ルールのシード(§6.2 初期ルール既定値)
+    // -----------------------------------------------------------------------
+
+    /**
+     * 車両に既定ルール(§6.2 の既定値表)を**一度だけ**セットする。
+     *
+     * - 2回目以降の呼び出しは何もしない(`AppSettings.reminderSeededVehicleIds` の印で判定)。
+     *   **ルールの有無では判定しない** — ユーザーが削除・全消ししたルールが
+     *   起動のたびに復活してしまうため
+     * - 既に同じ対象のルールがある場合はその項目だけスキップする
+     * - 車両登録(`vehicleRepository.create()`)の直後に呼ぶこと。
+     *   呼び忘れても `ensureDefaultRulesForAllVehicles()` が後から補完する
+     *
+     * @returns 新しく作られたルール(シード済み・既存ありなら空配列)
+     */
+    async ensureDefaultRules(vehicleId: string): Promise<ReminderRule[]> {
+      const now = nowIso()
+      return database.transaction(
+        'rw',
+        database.reminderRules,
+        database.settings,
+        database.vehicles,
+        async () => {
+          const vehicle = await database.vehicles.get(vehicleId)
+          if (!vehicle) throw new Error(`車両が見つかりません: ${vehicleId}`)
+
+          const entry = await database.settings.get(KEY_REMINDER_SEEDED_VEHICLE_IDS)
+          const seeded = Array.isArray(entry?.value)
+            ? entry.value.filter((id): id is string => typeof id === 'string')
+            : []
+          if (seeded.includes(vehicleId)) return []
+
+          const existing = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
+          const taken = new Set(existing.map((rule) => maintenanceTargetKey(ruleTarget(rule))))
+          const created: ReminderRule[] = DEFAULT_REMINDER_RULES.filter(
+            (preset) => !taken.has(maintenanceTargetKey({ type: preset.maintenanceType })),
+          ).map((preset) => ({
+            id: newId(),
+            createdAt: now,
+            updatedAt: now,
+            vehicleId,
+            maintenanceType: preset.maintenanceType,
+            isEnabled: true,
+            ...stripAbsent({ intervalKm: preset.intervalKm, intervalMonths: preset.intervalMonths }),
+          }))
+
+          if (created.length > 0) await database.reminderRules.bulkAdd(created)
+          // 印はルールを作らなかった場合も必ず付ける(次回以降シードを試みない)
+          await database.settings.put({
+            key: KEY_REMINDER_SEEDED_VEHICLE_IDS,
+            value: [...seeded, vehicleId],
+          })
+          return created
+        },
+      )
+    },
+
+    /**
+     * まだシードしていない**全車両**(アーカイブ済みを含む)に既定ルールをセットする。
+     * アプリ起動時に1回呼ぶ想定 —
+     * **すでに登録済みの既存車両にも遡って一度だけシードする**ための入口。
+     *
+     * @returns 車両IDごとに作られたルール数(1件も作らなかった車両は含まない)
+     */
+    async ensureDefaultRulesForAllVehicles(): Promise<Map<string, number>> {
+      const vehicles = await database.vehicles.toArray()
+      const result = new Map<string, number>()
+      for (const vehicle of vehicles) {
+        const created = await repository.ensureDefaultRules(vehicle.id)
+        if (created.length > 0) result.set(vehicle.id, created.length)
+      }
+      return result
+    },
+
+    // -----------------------------------------------------------------------
+    // 判定(§6.2)
+    // -----------------------------------------------------------------------
+
+    /**
+     * 車両のリマインダーを判定する(S-01 の警告・S-10 の一覧表示)。
+     *
+     * 現在ODOは §6.2 の推定(最新の給油記録のODO → 車両の initialOdo → 不明)。
+     * 無効なルールは結果に含まれない。並びは緊急度順。
+     *
+     * @param options.today 基準日 'YYYY-MM-DD'(省略時は端末ローカルの今日)
+     */
+    async evaluateForVehicle(
+      vehicleId: string,
+      options: { today?: string } = {},
+    ): Promise<VehicleReminderStatus> {
+      const today = options.today ?? localToday()
+      const [rules, records, latestFuel, vehicle] = await Promise.all([
+        repository.listByVehicle(vehicleId),
+        maintenance.listByVehicle(vehicleId),
+        fuelRecords.latestByVehicle(vehicleId),
+        database.vehicles.get(vehicleId),
+      ])
+      const currentOdo = estimateCurrentOdo({
+        latestFuelOdo: latestFuel?.odo ?? null,
+        initialOdo: vehicle?.initialOdo ?? null,
+      })
+      const judgements = evaluateReminders(rules, records, { vehicleId, currentOdo, today })
+      return { vehicleId, today, currentOdo, judgements, summary: summarizeReminders(judgements) }
+    },
+  }
+  return repository
+}
+
+export type ReminderRepository = ReturnType<typeof createReminderRepository>
+
+/** アプリ本体で使うシングルトン */
+export const reminderRepository = createReminderRepository(db)

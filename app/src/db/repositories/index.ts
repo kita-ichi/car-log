@@ -27,6 +27,21 @@ export {
   type MaintenanceRepository,
 } from './maintenanceRepository'
 export {
+  maintenanceItemRepository,
+  createMaintenanceItemRepository,
+  type MaintenanceItemInput,
+  type MaintenanceItemUpdate,
+  type MaintenanceItemRepository,
+} from './maintenanceItemRepository'
+export {
+  reminderRepository,
+  createReminderRepository,
+  type ReminderRuleInput,
+  type ReminderRuleUpdate,
+  type ReminderRepository,
+  type VehicleReminderStatus,
+} from './reminderRepository'
+export {
   settingsRepository,
   createSettingsRepository,
   type SettingsRepository,
