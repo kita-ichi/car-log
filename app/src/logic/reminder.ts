@@ -9,6 +9,10 @@
  *   - 判定できない場合は **unknown**(基点の記録が無い・現在ODOが分からない)を返し、
  *     「どう表示するか」は呼び出し側(UI)に委ねる
  *
+ * 例外: 車検(shaken)の基点(設計書 S-01「例外: 車検」/ 申し送り#7):
+ *   車検だけは記録が無くても車両の `inspectionExpiry`(車検満了日)を期限として判定する。
+ *   優先順は ①同項目の最新メンテ記録(+間隔)→ ②`inspectionExpiry` → ③ unknown。
+ *
  * 「同項目」の突き合わせ(§5.3b):
  *   既定9種は `type` で、ユーザー追加項目は `customItemId` で突き合わせる。
  *   自由記述の `typeLabel` は**キーにしない**(表記ゆれ・改名で対応が切れるため)。
@@ -197,7 +201,8 @@ export type ReminderStatus = 'ok' | 'soon' | 'overdue' | 'unknown'
 
 /**
  * 判定不可の理由:
- * - `no_record`: 同項目のメンテ記録が1件も無い(次回目安の基点が無い)
+ * - `no_record`: 同項目のメンテ記録が1件も無い(次回目安の基点が無い)。
+ *   車検(shaken)では車両の `inspectionExpiry` も無い場合だけこれになる
  * - `no_odo`:    距離だけのルールで現在ODOが不明(給油記録も initialOdo も無い)
  * - `no_interval`: 距離・期間のどちらも設定されていない(通常はリポジトリが弾く)
  */
@@ -205,6 +210,16 @@ export type ReminderUnknownReason = 'no_record' | 'no_odo' | 'no_interval'
 
 /** 期限を決めた軸(早く到達する方) */
 export type ReminderDueBy = 'distance' | 'date'
+
+/**
+ * 次回目安の基点(= 期限をどこから決めたか)。UIの補足表示に使える。
+ *
+ * - `record`:            同項目の最新メンテ記録 + 間隔(通常の判定)
+ * - `inspection_expiry`: 車両の `inspectionExpiry`(車検満了日)**そのもの**。
+ *   車検(shaken)に記録が1件も無いときだけの例外(設計書 S-01 / 申し送り#7)。
+ *   UIは「車検証の満了日から」のような補足を添えられる
+ */
+export type ReminderBasis = 'record' | 'inspection_expiry'
 
 /** 判定に必要なルールのフィールド(ReminderRule のサブセット) */
 export interface ReminderRuleForCalc {
@@ -243,6 +258,14 @@ export interface ReminderContext {
   currentOdo: number | null
   /** 「今日」の 'YYYY-MM-DD' */
   today: string
+  /**
+   * 対象車両の車検満了日 'YYYY-MM-DD'(`Vehicle.inspectionExpiry`)。
+   *
+   * **車検(shaken)に記録が1件も無いときだけ**期限の代用に使う(設計書 S-01 の例外)。
+   * S-08 でユーザーが明示入力した日付のみが入る想定で、初度登録年月・登録時ODOからの
+   * 推定は行わない(申し送り#7)。未設定・不正な日付は代用しない。
+   */
+  inspectionExpiry?: string | null
 }
 
 /** ルール1件の判定結果 */
@@ -256,6 +279,12 @@ export interface ReminderJudgement {
   status: ReminderStatus
   /** status === 'unknown' のときだけ入る理由 */
   reason?: ReminderUnknownReason
+  /**
+   * 期限をどこから決めたか。基点が無く判定できなかった場合は null。
+   * `'inspection_expiry'` のとき `lastRecord` は null で、`nextDueDate` は
+   * 車検満了日そのもの(間隔を足していない)。
+   */
+  basis: ReminderBasis | null
   /** 基点にした同項目の最新メンテ記録(無ければ null) */
   lastRecord: { id: string; date: string; odo: number } | null
   /** 次回目安ODO(km)。距離間隔が無い・基点が無い場合は null */
@@ -288,6 +317,22 @@ function compareRecordDesc(a: MaintenanceRecordForCalc, b: MaintenanceRecordForC
   )
 }
 
+/**
+ * 車検(shaken)の基点として代用できる車検満了日(設計書 S-01「例外: 車検」/ 申し送り#7)。
+ *
+ * 車検以外の種別、満了日が未設定・不正な日付の場合は null(= 代用しない)。
+ * 返すのは**満了日そのもの**で、呼び出し側は間隔を加算しない。
+ */
+function inspectionExpiryBasis(
+  target: MaintenanceTarget,
+  context: ReminderContext,
+): string | null {
+  if (target.type !== 'shaken') return null
+  const expiry = context.inspectionExpiry
+  if (typeof expiry !== 'string' || parseDateParts(expiry) === null) return null
+  return expiry
+}
+
 /** 同項目の最新記録。無ければ null */
 function findLatestRecord(
   records: readonly MaintenanceRecordForCalc[],
@@ -316,6 +361,7 @@ export function judgeReminder(
     targetKey: maintenanceTargetKey(target),
     target,
     status: 'unknown',
+    basis: null,
     lastRecord: null,
     nextDueOdo: null,
     remainingKm: null,
@@ -328,20 +374,36 @@ export function judgeReminder(
   const hasMonths = typeof rule.intervalMonths === 'number' && rule.intervalMonths > 0
   if (!hasKm && !hasMonths) return { ...base, reason: 'no_interval' }
 
+  // --- 基点を決める: ①同項目の最新記録 → ②車検満了日 → ③判定不可(§6.2 / S-01)---
+  //
   // 同一車両の記録だけを基点にする(複数車両が混ざらないことの保証)
   const own = records.filter((r) => r.vehicleId === context.vehicleId)
   const last = findLatestRecord(own, target)
-  if (!last) return { ...base, reason: 'no_record' }
+  // 車検は記録が無くても満了日で判定できる(記録が無い他の種別は判定不可のまま)
+  const expiry = last ? null : inspectionExpiryBasis(target, context)
+  //
+  // **記録を満了日より優先する理由**: 満了日(`Vehicle.inspectionExpiry`)はユーザーが
+  // 手で入れる値なので、車検を受けた後に更新し忘れることがある。記録(実施の事実)を
+  // 先に見ないと、古い満了日に引きずられていつまでも「超過」を出し続けてしまう。
+  if (!last && expiry === null) return { ...base, reason: 'no_record' }
 
-  const lastRecord = { id: last.id, date: last.date, odo: last.odo }
+  const basis: ReminderBasis = last ? 'record' : 'inspection_expiry'
+  const lastRecord = last ? { id: last.id, date: last.date, odo: last.odo } : null
 
   // --- 距離の軸 ---
-  const nextDueOdo = hasKm ? last.odo + rule.intervalKm! : null
+  // 基点ODOは記録しか持たない。満了日由来では距離側は出せない
+  // (距離間隔が設定されていても期間だけで判定する = §6.2 の「距離側が不明」と同じ扱い)
+  const nextDueOdo = hasKm && last ? last.odo + rule.intervalKm! : null
   const remainingKm =
     nextDueOdo !== null && context.currentOdo !== null ? nextDueOdo - context.currentOdo : null
 
   // --- 期間の軸 ---
-  const nextDueDate = hasMonths ? addMonths(last.date, rule.intervalMonths!) : null
+  // 記録由来は「実施日 + intervalMonths」。満了日由来は**満了日が期限そのもの**なので加算しない
+  const nextDueDate = last
+    ? hasMonths
+      ? addMonths(last.date, rule.intervalMonths!)
+      : null
+    : expiry
   const remainingDays = nextDueDate !== null ? daysBetween(context.today, nextDueDate) : null
 
   const axes: { dueBy: ReminderDueBy; status: Exclude<ReminderStatus, 'unknown'>; ratio: number }[] = []
@@ -360,7 +422,7 @@ export function judgeReminder(
     })
   }
 
-  const measured = { ...base, lastRecord, nextDueOdo, remainingKm, nextDueDate, remainingDays }
+  const measured = { ...base, basis, lastRecord, nextDueOdo, remainingKm, nextDueDate, remainingDays }
 
   // 判定できる軸が1つも無い: 距離だけのルールで現在ODOが不明なケース
   if (axes.length === 0) {

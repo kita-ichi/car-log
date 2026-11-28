@@ -393,6 +393,162 @@ describe('判定: 判定不可(unknown)', () => {
 })
 
 // ---------------------------------------------------------------------------
+// 車検の基点フォールバック(設計書 S-01「例外: 車検」/ 申し送り#7)
+//   優先順: ①同項目のメンテ記録(+間隔)→ ②車両の inspectionExpiry → ③ unknown
+// ---------------------------------------------------------------------------
+
+describe('判定: 車検の満了日フォールバック', () => {
+  /** 既定の車検ルール(§6.2: 24ヶ月のみ) */
+  const shakenRule = (over: Partial<ReminderRuleForCalc> = {}) =>
+    rule({ id: 'rule-shaken', maintenanceType: 'shaken', intervalMonths: 24, ...over })
+
+  const today = '2026-11-28'
+
+  it('記録が無くても満了日が先なら ok(まだ余裕がある)', () => {
+    const result = judgeReminder(
+      shakenRule(),
+      [],
+      ctx({ today, inspectionExpiry: '2027-03-31' }),
+    )
+    expect(result.status).toBe('ok')
+    expect(result.basis).toBe('inspection_expiry')
+    expect(result.reason).toBeUndefined()
+    expect(result.lastRecord).toBeNull()
+    expect(result.nextDueDate).toBe('2027-03-31')
+    expect(result.remainingDays).toBe(123)
+    expect(result.dueBy).toBe('date')
+    // 基点ODOが無いので距離側は出せない
+    expect(result.nextDueOdo).toBeNull()
+    expect(result.remainingKm).toBeNull()
+  })
+
+  it('満了日が2週間以内なら soon', () => {
+    const result = judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: '2026-12-10' }))
+    expect(result.status).toBe('soon')
+    expect(result.basis).toBe('inspection_expiry')
+    expect(result.remainingDays).toBe(12)
+  })
+
+  it('残りちょうど14日は soon / 当日(残り0日)も soon(境界は記録由来と同じ)', () => {
+    expect(
+      judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: '2026-12-12' })),
+    ).toMatchObject({ status: 'soon', remainingDays: SOON_WITHIN_DAYS })
+    expect(
+      judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: today })),
+    ).toMatchObject({ status: 'soon', remainingDays: 0 })
+  })
+
+  it('満了日が過去なら overdue(車検切れ)', () => {
+    const result = judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: '2026-09-30' }))
+    expect(result.status).toBe('overdue')
+    expect(result.basis).toBe('inspection_expiry')
+    expect(result.remainingDays).toBe(-59)
+    expect(result.dueBy).toBe('date')
+  })
+
+  it('満了日は期限そのもの — intervalMonths を加算しない', () => {
+    const result = judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: '2026-12-10' }))
+    // 24ヶ月を足して 2028-12-10 にしてはいけない
+    expect(result.nextDueDate).toBe('2026-12-10')
+  })
+
+  it('車検のメンテ記録があれば記録を優先する(満了日の更新漏れに引きずられない)', () => {
+    const result = judgeReminder(
+      shakenRule(),
+      [record({ id: 'rec-shaken', type: 'shaken', date: '2026-05-01', odo: 50000 })],
+      // 満了日だけ見れば soon だが、記録(2026-05-01 + 24ヶ月)が基点になるので ok
+      ctx({ today, inspectionExpiry: '2026-12-10' }),
+    )
+    expect(result.status).toBe('ok')
+    expect(result.basis).toBe('record')
+    expect(result.lastRecord).toMatchObject({ id: 'rec-shaken', date: '2026-05-01' })
+    expect(result.nextDueDate).toBe('2028-05-01')
+  })
+
+  it('記録も満了日も無ければ unknown / no_record のまま', () => {
+    for (const expiry of [undefined, null]) {
+      const result = judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: expiry }))
+      expect(result.status).toBe('unknown')
+      expect(result.reason).toBe('no_record')
+      expect(result.basis).toBeNull()
+      expect(result.nextDueDate).toBeNull()
+    }
+  })
+
+  it('不正な日付の満了日は代用しない(unknown / no_record)', () => {
+    for (const expiry of ['', '2026-13-01', '2026-02-30', '2026/12/10']) {
+      const result = judgeReminder(shakenRule(), [], ctx({ today, inspectionExpiry: expiry }))
+      expect(result.status).toBe('unknown')
+      expect(result.reason).toBe('no_record')
+    }
+  })
+
+  it('車検以外の種別は満了日の影響を受けない(記録が無ければ unknown)', () => {
+    const otherTypes = ['oil_change', 'legal_inspection', 'tire_change', 'battery'] as const
+    for (const maintenanceType of otherTypes) {
+      const result = judgeReminder(
+        rule({ maintenanceType, intervalMonths: 12 }),
+        [],
+        ctx({ today, inspectionExpiry: '2026-09-30' }),
+      )
+      expect(result.status).toBe('unknown')
+      expect(result.reason).toBe('no_record')
+      expect(result.basis).toBeNull()
+    }
+  })
+
+  it('ユーザー追加項目も満了日の影響を受けない', () => {
+    const result = judgeReminder(
+      rule({ maintenanceType: 'other', customItemId: 'item-1', intervalMonths: 12 }),
+      [],
+      ctx({ today, inspectionExpiry: '2026-09-30' }),
+    )
+    expect(result.status).toBe('unknown')
+    expect(result.reason).toBe('no_record')
+  })
+
+  it('距離間隔も設定されていても満了日由来なら期間だけで判定する', () => {
+    const result = judgeReminder(
+      shakenRule({ intervalKm: 100000 }),
+      [],
+      ctx({ today, currentOdo: 50000, inspectionExpiry: '2026-12-10' }),
+    )
+    expect(result.status).toBe('soon')
+    expect(result.dueBy).toBe('date')
+    expect(result.nextDueOdo).toBeNull()
+    expect(result.remainingKm).toBeNull()
+  })
+
+  it('距離・期間の両方を設定した車検ルールは、記録があれば従来どおり両軸で判定する', () => {
+    const result = judgeReminder(
+      shakenRule({ intervalKm: 10000 }),
+      [record({ type: 'shaken', date: '2026-05-01', odo: 50000 })],
+      ctx({ today, currentOdo: 59800, inspectionExpiry: '2026-12-10' }),
+    )
+    expect(result.basis).toBe('record')
+    expect(result.nextDueOdo).toBe(60000)
+    expect(result.remainingKm).toBe(200)
+    expect(result.nextDueDate).toBe('2028-05-01')
+    expect(result.status).toBe('soon')
+    expect(result.dueBy).toBe('distance')
+  })
+
+  it('一括判定でも満了日が使われる(ホームの警告に車検が出る)', () => {
+    const judgements = evaluateReminders(
+      [shakenRule(), rule({ id: 'rule-oil', intervalKm: 5000, intervalMonths: 6 })],
+      [],
+      ctx({ today, currentOdo: 50000, inspectionExpiry: '2026-09-30' }),
+    )
+    const shaken = judgements.find((j) => j.targetKey === 'builtin:shaken')
+    expect(shaken).toMatchObject({ status: 'overdue', basis: 'inspection_expiry' })
+    // 車検以外は記録が無いので未記録のまま。警告は車検の1件だけ
+    expect(summarizeReminders(judgements)).toMatchObject({ overdue: 1, unknown: 1, alerts: 1 })
+    // 緊急度順の先頭(= ホームに出る候補)が車検になる
+    expect(judgements[0].targetKey).toBe('builtin:shaken')
+  })
+})
+
+// ---------------------------------------------------------------------------
 // 基点に選ぶ記録
 // ---------------------------------------------------------------------------
 

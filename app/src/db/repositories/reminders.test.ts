@@ -779,6 +779,51 @@ describe('reminderRepository(判定)', () => {
     expect(status.summary).toEqual({ overdue: 0, soon: 0, ok: 0, unknown: 7, alerts: 0 })
   })
 
+  it('車検は記録が無くても車両の車検満了日で判定する(S-01 の例外)', async () => {
+    const { vehicles, reminders } = setup()
+    const v = await vehicles.create({ name: 'ノート', inspectionExpiry: '2026-02-10' })
+    await reminders.ensureDefaultRules(v.id)
+
+    const status = await reminders.evaluateForVehicle(v.id, { today: '2026-02-01' })
+    const shaken = status.judgements.find((j) => j.targetKey === 'builtin:shaken')
+    expect(shaken).toMatchObject({
+      status: 'soon',
+      basis: 'inspection_expiry',
+      lastRecord: null,
+      nextDueDate: '2026-02-10',
+      remainingDays: 9,
+    })
+    // 車検以外の6項目は記録が無いので未記録のまま(警告は車検の1件だけ)
+    expect(status.summary).toEqual({ overdue: 0, soon: 1, ok: 0, unknown: 6, alerts: 1 })
+  })
+
+  it('車検のメンテ記録があれば満了日より記録を優先する', async () => {
+    const { vehicles, maintenance, reminders } = setup()
+    const v = await vehicles.create({ name: 'ノート', inspectionExpiry: '2026-02-10' })
+    await reminders.create({ vehicleId: v.id, maintenanceType: 'shaken', intervalMonths: 24 })
+    await maintenance.create({ vehicleId: v.id, type: 'shaken', date: '2025-08-01', odo: 40000 })
+
+    const status = await reminders.evaluateForVehicle(v.id, { today: '2026-02-01' })
+    expect(status.judgements[0]).toMatchObject({
+      status: 'ok',
+      basis: 'record',
+      nextDueDate: '2027-08-01',
+    })
+  })
+
+  it('車検満了日が未設定の車両では車検も未記録のまま', async () => {
+    const { vehicles, reminders } = setup()
+    const v = await vehicles.create({ name: 'ノート' }) // inspectionExpiry 未設定
+    await reminders.create({ vehicleId: v.id, maintenanceType: 'shaken', intervalMonths: 24 })
+
+    const status = await reminders.evaluateForVehicle(v.id, { today: '2026-02-01' })
+    expect(status.judgements[0]).toMatchObject({
+      status: 'unknown',
+      reason: 'no_record',
+      basis: null,
+    })
+  })
+
   it('無効なルールは判定結果に含まれない', async () => {
     const { vehicles, maintenance, reminders } = setup()
     const v = await vehicles.create({ name: 'ノート', initialOdo: 20000 })

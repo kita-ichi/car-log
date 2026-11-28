@@ -20,6 +20,7 @@ import {
   overageRatio,
   pickHomeReminder,
   reminderBarActionLabel,
+  reminderBasisNote,
   reminderCountParts,
   reminderUnknownText,
   REMINDER_DUE_NOW_TEXT,
@@ -33,6 +34,7 @@ function judgement(over: Partial<ReminderJudgement> & { status: ReminderStatus }
     ruleId: 'rule-1',
     targetKey: `builtin:${type}`,
     target: { type },
+    basis: 'record',
     lastRecord: { id: 'rec-1', date: '2026-01-01', odo: 40000 },
     nextDueOdo: null,
     remainingKm: null,
@@ -285,6 +287,32 @@ describe('間隔・次回目安の文言', () => {
   it('前回の実施は「日付 ・ ODO」', () => {
     expect(formatLastDone({ date: '2026-05-12', odo: 43200 })).toBe('2026/05/12 ・ 43,200km')
     expect(formatLastDone(null)).toBeNull()
+  })
+})
+
+describe('基点の補足(車検満了日の代用・S-01 の例外)', () => {
+  it('満了日由来の判定には「車検証の満了日から」を添えられる', () => {
+    const j = judgement({
+      status: 'soon',
+      target: { type: 'shaken' },
+      targetKey: 'builtin:shaken',
+      basis: 'inspection_expiry',
+      lastRecord: null,
+      nextDueDate: '2026-12-01',
+      remainingDays: 10,
+      dueBy: 'date',
+    })
+    expect(reminderBasisNote(j)).toBe('車検証の満了日から')
+    // 期限・残りの文言は記録由来と同じ経路で出る(UI側に分岐を増やさない)
+    expect(formatReminderNextDue(j)).toBe('次回 2026/12/01')
+    expect(formatReminderRemaining(j, 'list')).toBe('あと 10日')
+  })
+
+  it('記録由来・判定不可では補足しない', () => {
+    expect(reminderBasisNote(dateJudgement('soon', 24, 10))).toBeNull()
+    expect(
+      reminderBasisNote(judgement({ status: 'unknown', reason: 'no_record', basis: null })),
+    ).toBeNull()
   })
 })
 

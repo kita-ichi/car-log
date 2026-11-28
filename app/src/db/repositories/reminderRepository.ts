@@ -339,6 +339,8 @@ export function createReminderRepository(database: AppDatabase) {
      * 車両のリマインダーを判定する(S-01 の警告・S-10 の一覧表示)。
      *
      * 現在ODOは §6.2 の推定(最新の給油記録のODO → 車両の initialOdo → 不明)。
+     * 車検(shaken)は記録が無い場合に車両の `inspectionExpiry`(車検満了日)を
+     * 期限の代用にする(設計書 S-01 の例外)。
      * 無効なルールは結果に含まれない。並びは緊急度順。
      *
      * @param options.today 基準日 'YYYY-MM-DD'(省略時は端末ローカルの今日)
@@ -358,7 +360,12 @@ export function createReminderRepository(database: AppDatabase) {
         latestFuelOdo: latestFuel?.odo ?? null,
         initialOdo: vehicle?.initialOdo ?? null,
       })
-      const judgements = evaluateReminders(rules, records, { vehicleId, currentOdo, today })
+      const judgements = evaluateReminders(rules, records, {
+        vehicleId,
+        currentOdo,
+        today,
+        inspectionExpiry: vehicle?.inspectionExpiry ?? null,
+      })
       return { vehicleId, today, currentOdo, judgements, summary: summarizeReminders(judgements) }
     },
   }

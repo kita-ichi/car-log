@@ -43,6 +43,17 @@ export const REMINDER_STATUS_LABELS: Record<ReminderStatus, string> = {
 export const isAlertStatus = (status: ReminderStatus): status is 'overdue' | 'soon' =>
   status === 'overdue' || status === 'soon'
 
+/**
+ * 基点の補足(S-10 の行3 などに添える短文)。
+ *
+ * 車検だけは記録が無くても車両の車検満了日で判定する例外があるため、
+ * **その期限がどこから来たのか**を書けるようにする(設計書 S-01「例外: 車検」)。
+ * 通常の記録由来・判定不可では補足しない(null)。
+ */
+export function reminderBasisNote(j: ReminderJudgement): string | null {
+  return j.basis === 'inspection_expiry' ? '車検証の満了日から' : null
+}
+
 /** 判定不可の理由ごとの説明文(S-10 の行2。ホームには出さない) */
 export function reminderUnknownText(reason: ReminderUnknownReason | undefined): string {
   switch (reason) {
