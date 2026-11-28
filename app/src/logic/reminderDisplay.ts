@@ -188,6 +188,9 @@ export function formatReminderNextDue(j: ReminderJudgement): string | null {
 /**
  * S-10 の行3「`<間隔>`ごと ・ 次回 `<目安>`」。
  * 次回目安が出せない(未記録)ときは間隔だけにする(設計書 S-10)。
+ *
+ * 車検満了日から判定した場合は、次回日が間隔から計算したものではないため
+ * 基点の補足を添える(「24ヶ月ごと ・ 次回 2026/12/05(車検証の満了日から)」)。
  */
 export function formatReminderIntervalLine(
   rule: { intervalKm?: number | null; intervalMonths?: number | null },
@@ -195,7 +198,9 @@ export function formatReminderIntervalLine(
 ): string {
   const interval = formatReminderInterval(rule)
   const next = j ? formatReminderNextDue(j) : null
-  return next === null ? interval : `${interval} ・ ${next}`
+  if (next === null) return interval
+  const note = j ? reminderBasisNote(j) : null
+  return `${interval} ・ ${next}${note === null ? '' : `(${note})`}`
 }
 
 /** 前回の実施(S-10a の表示のみ欄)「2026/05/12 ・ 43,200km」 */

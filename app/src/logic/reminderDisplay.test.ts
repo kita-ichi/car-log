@@ -306,6 +306,10 @@ describe('基点の補足(車検満了日の代用・S-01 の例外)', () => {
     // 期限・残りの文言は記録由来と同じ経路で出る(UI側に分岐を増やさない)
     expect(formatReminderNextDue(j)).toBe('次回 2026/12/01')
     expect(formatReminderRemaining(j, 'list')).toBe('あと 10日')
+    // S-10 の行3: 次回日は間隔から計算したものではないので出典を添える
+    expect(formatReminderIntervalLine({ intervalMonths: 24 }, j)).toBe(
+      '24ヶ月ごと ・ 次回 2026/12/01(車検証の満了日から)',
+    )
   })
 
   it('記録由来・判定不可では補足しない', () => {
