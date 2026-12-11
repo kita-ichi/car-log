@@ -1,10 +1,20 @@
 /**
  * S-05 メンテナンス入力 / S-06 メンテナンス履歴一覧(+詳細・編集)
- * - 種別はチップのグリッド選択(既定8種 + リマインダーのユーザー追加項目 + その他)。
+ *
+ * **種別は複数選択**(F-23 同時実施): 1回の入庫でした整備をまとめて1回で記録する。
+ * 保存は `maintenanceRepository.createGroup()` 1本で、**1項目 = 1レコード + 共有の
+ * `groupId`** で保存される(§5.3d)。1項目1レコードを保つため、まとめて記録しても
+ * **全項目のリマインダーがリセットされる**。
+ *
+ * - 種別チップ(既定8種 + リマインダーのユーザー追加項目 + その他)は `MaintenanceTypePicker`。
  *   **ユーザー追加項目は `customItemId` を付けて保存する**(これがリマインダーのリセット条件)
- * - 「その他」(分類なし)選択時は名称入力欄を追加表示
+ * - 「その他」(分類なし)選択時は名称入力欄を追加表示(1枠だけ)
+ * - 一覧・詳細・編集・削除はすべて**作業(1回の入庫)単位**。種別フィルタは
+ *   **畳んでから絞る**(申し送り#16。先にレコードを絞ると同じ作業の他の項目名が出せない)
+ * - **費用は作業全体で1つ**。表示・初期値は `work.cost` / `readWorkCost()` を読む
+ *   (レコードの `cost` を直接見ると2件目以降が0円に見える)
  * - ODOヒントに「最新の給油記録: ◯km」
- * - バリデーションは validateMaintenanceRecord()(種別・ODO・日付必須。ODO警告は保存可)
+ * - バリデーションは validateMaintenanceRecord()(種別1件以上・ODO必須。ODO警告は保存可)
  */
 import { useEffect, useMemo, useState } from 'react'
 import type {
@@ -22,10 +32,34 @@ import {
 import { validateMaintenanceRecord } from '../../logic/validation'
 import {
   OTHER_CHIP_KEY,
-  isChipAvailable,
   maintenanceChips,
-  visibleMaintenanceChips,
+  maintenanceChipsForWork,
+  retainAvailableChipKeys,
+  selectedChipTargets,
+  type MaintenanceChip,
 } from '../../logic/maintenanceChips'
+import {
+  buildWork,
+  readWorkCost,
+  workItemLabels,
+  workMatchesMaintenanceTypes,
+  workTargetKeys,
+  type MaintenanceWork,
+} from '../../logic/maintenanceGroup'
+import {
+  GROUP_ROW_NOTE,
+  ITEM_LABEL_SEPARATOR,
+  costFieldLabel,
+  deleteWorkButtonLabel,
+  deleteWorkConfirmNote,
+  deleteWorkConfirmTitle,
+  maintenanceDeletedToast,
+  maintenanceMissingNote,
+  maintenanceSavedToast,
+  maintenanceUpdatedToast,
+  removedTargetsConfirm,
+  removedTargetsWarning,
+} from '../../logic/maintenanceWorkDisplay'
 import { maintenanceTargetKey } from '../../logic/reminder'
 import { useApp } from '../AppContext'
 import {
@@ -36,16 +70,13 @@ import {
   TargetVehicleRow,
   WarnChips,
 } from '../components'
-import { ChevronRightIcon } from '../icons'
+import { MaintenanceTypePicker, MaintenanceWorkRow } from '../maintenance'
 import { fmtDateFull, fmtKm, fmtYen, maintenanceLabel, todayString } from '../format'
 
 interface FormState {
-  type: MaintenanceType | null
-  /**
-   * ユーザー追加項目のID(§5.3b)。**これを付けないとリマインダーがリセットされない**。
-   * 分類なしの「その他」と既定種別では null
-   */
-  customItemId: string | null
+  /** 選択中の種別チップのキー(**複数選択**)。保存時に項目ごとのレコードになる */
+  selectedKeys: Set<string>
+  /** 分類なしの「その他」の自由記述名(「その他」を選んでいる間だけ使う) */
   typeLabel: string
   date: string
   odo: string
@@ -56,90 +87,75 @@ interface FormState {
 
 const toNum = (s: string): number | null => (s.trim() === '' ? null : Number(s))
 
-/** フォームの選択状態をチップのキーに変換する(未選択は null) */
-const selectedChipKey = (form: FormState): string | null =>
-  form.type === null
-    ? null
-    : maintenanceTargetKey({
-        type: form.type,
-        ...(form.customItemId ? { customItemId: form.customItemId } : {}),
-      })
+/** チップのトグル(複数選択)。「その他」を外したら自由記述の名称は捨てる */
+const toggleChip = (form: FormState, chip: MaintenanceChip): FormState => {
+  const selectedKeys = new Set(form.selectedKeys)
+  if (selectedKeys.has(chip.key)) selectedKeys.delete(chip.key)
+  else selectedKeys.add(chip.key)
+  return {
+    ...form,
+    selectedKeys,
+    typeLabel: selectedKeys.has(OTHER_CHIP_KEY) ? form.typeLabel : '',
+  }
+}
+
+/** 入力中の値でバリデーションする(種別は複数選択なので targetKeys を渡す) */
+const validateForm = (form: FormState, latestFuelOdo: number | null) =>
+  validateMaintenanceRecord(
+    {
+      targetKeys: [...form.selectedKeys],
+      date: form.date,
+      odo: toNum(form.odo),
+      cost: toNum(form.cost),
+    },
+    { previousOdo: latestFuelOdo },
+  )
 
 /** フォーム本体(S-05 / 詳細・編集で共通) */
 function MaintFormFields({
   form,
   setForm,
+  chips,
+  chipsExpanded,
+  setChipsExpanded,
   latestFuelOdo,
   fixedVehicle,
-  items,
+  removedLabels,
 }: {
   form: FormState
   setForm: React.Dispatch<React.SetStateAction<FormState>>
+  /** 表示順のチップ(編集画面では削除済み項目の復活を含む) */
+  chips: MaintenanceChip[]
+  chipsExpanded: boolean
+  setChipsExpanded: (expanded: boolean) => void
   /** 最新の給油記録のODO(ヒント表示・逆行警告に使用)。無ければ null */
   latestFuelOdo: number | null
   /** 編集時(S-06 詳細): 記録の車両を表示専用で出す(切り替え不可)。新規時は undefined */
   fixedVehicle?: Vehicle | null
-  /** この記録の車両のユーザー追加項目(§5.3b)。チップとして既定8種の後に並べる */
-  items: MaintenanceItem[]
+  /** 編集で**外した項目**の名前(その場の警告チップ用)。新規時は空 */
+  removedLabels?: string[]
 }) {
-  /** チップが16個を超えたときに全部出すか(同画面内で展開。閉じる操作は不要) */
-  const [chipsExpanded, setChipsExpanded] = useState(false)
   const set = <K extends keyof FormState>(key: K, value: FormState[K]) =>
     setForm((f) => ({ ...f, [key]: value }))
 
-  const result = useMemo(
-    () =>
-      validateMaintenanceRecord(
-        { type: form.type, date: form.date, odo: toNum(form.odo), cost: toNum(form.cost) },
-        { previousOdo: latestFuelOdo },
-      ),
-    [form.type, form.date, form.odo, form.cost, latestFuelOdo],
-  )
-
-  const chips = useMemo(() => maintenanceChips(items), [items])
-  const selectedKey = selectedChipKey(form)
-  const { visible, hiddenCount } = visibleMaintenanceChips(chips, {
-    expanded: chipsExpanded,
-    selectedKey,
-  })
+  const result = useMemo(() => validateForm(form, latestFuelOdo), [form, latestFuelOdo])
+  const selectedCount = form.selectedKeys.size
+  const removedWarning = removedTargetsWarning(removedLabels ?? [])
 
   return (
     <>
       <TargetVehicleRow vehicle={fixedVehicle} />
 
-      <div className="card card-pad">
-        <h2 className="card-h">
-          種別 <span style={{ color: 'var(--c-danger)' }}>*</span>
-        </h2>
-        <div className="typegrid">
-          {visible.map((chip) => (
-            <button
-              key={chip.key}
-              type="button"
-              className={`chip${selectedKey === chip.key ? ' active' : ''}`}
-              onClick={() =>
-                setForm((f) => ({
-                  ...f,
-                  type: chip.type,
-                  customItemId: chip.customItemId ?? null,
-                  // 分類なしの「その他」以外に切り替えたら自由記述の名称は捨てる
-                  typeLabel: chip.key === OTHER_CHIP_KEY ? f.typeLabel : '',
-                }))
-              }
-            >
-              {chip.label}
-            </button>
-          ))}
-          {hiddenCount > 0 && (
-            <button type="button" className="chip" onClick={() => setChipsExpanded(true)}>
-              + ほか{hiddenCount}件を表示
-            </button>
-          )}
-        </div>
-      </div>
+      <MaintenanceTypePicker
+        chips={chips}
+        selectedKeys={form.selectedKeys}
+        onToggle={(chip) => setForm((f) => toggleChip(f, chip))}
+        expanded={chipsExpanded}
+        onExpandedChange={setChipsExpanded}
+      />
 
-      {/* 名称欄は「分類なしのその他」のときだけ。追加項目のチップでは項目名が自動で入る */}
-      {form.type === 'other' && form.customItemId === null && (
+      {/* カード直下の順: 「名称(その他)」欄 → 警告チップ(入力欄を警告で押し下げない) */}
+      {form.selectedKeys.has(OTHER_CHIP_KEY) && (
         <div className="field">
           <label htmlFor="m-typelabel">名称(その他)</label>
           <input
@@ -152,6 +168,9 @@ function MaintFormFields({
           />
         </div>
       )}
+
+      {/* 項目を外したことの予告(§0.2 保存はブロックしない)。戻せば消える */}
+      {removedWarning !== null && <div className="warnchip standalone">{removedWarning}</div>}
 
       <div className="field">
         <label htmlFor="m-date">実施日</label>
@@ -190,7 +209,8 @@ function MaintFormFields({
 
       <div className="field">
         <label htmlFor="m-cost">
-          費用 <span className="opt">任意 ・ 0円可</span>
+          {/* 2項目以上は「この作業の合計」。**ラベルの入れ替えだけなので上下の要素は動かない** */}
+          {costFieldLabel(selectedCount)} <span className="opt">任意 ・ 0円可</span>
         </label>
         <div className="inrow">
           <input
@@ -239,10 +259,11 @@ function MaintFormFields({
 }
 
 /** 保存ボタン下の案内(必須: 種別・ODO) */
-const missingNote = (form: FormState): string | null => {
-  const missing = [form.type === null, form.odo.trim() === ''].filter(Boolean).length
-  return missing > 0 ? `あと${missing}項目(必須は種別・ODOです)` : null
-}
+const missingNote = (form: FormState): string | null =>
+  maintenanceMissingNote({
+    selectedCount: form.selectedKeys.size,
+    odoFilled: form.odo.trim() !== '',
+  })
 
 /* ================================================== S-05 メンテナンス入力 */
 
@@ -256,10 +277,10 @@ export function MaintNewScreen({
   from?: 'home' | 'reminders'
 }) {
   const { selectedVehicle, navigate, showToast } = useApp()
+  /** リマインダーから開いた場合は種別をプリセット(他のチップも足せる・ロックしない) */
+  const presetKey = preset ? maintenanceTargetKey(preset) : null
   const [form, setForm] = useState<FormState>({
-    // リマインダーから開いた場合は種別をプリセット(他のチップに変更可・ロックしない)
-    type: preset?.type ?? null,
-    customItemId: preset?.customItemId ?? null,
+    selectedKeys: new Set(presetKey !== null ? [presetKey] : []),
     typeLabel: '',
     date: todayString(),
     odo: '',
@@ -267,6 +288,8 @@ export function MaintNewScreen({
     shopName: '',
     memo: '',
   })
+  // 選択済みで開く場合は**展開して開く**(選択がクランプの外に隠れた状態を作らない。5.17.3)
+  const [chipsExpanded, setChipsExpanded] = useState(presetKey !== null)
   const [latestFuelOdo, setLatestFuelOdo] = useState<number | null>(null)
   const [items, setItems] = useState<MaintenanceItem[]>([])
   const [saving, setSaving] = useState(false)
@@ -283,18 +306,25 @@ export function MaintNewScreen({
       if (cancelled) return
       setLatestFuelOdo(latest?.odo ?? null)
       setItems(list)
-      // 車両を切り替えたとき、選択中のチップが新しい車両に無ければ選択を解除する
-      // (保存ボタンも無効に戻る。デザインガイド5.14 と同じ流儀)
+      // 車両を切り替えたとき、**新しい車両に無いチップの選択だけ**を解除する
+      // (残った選択は保つ。0件になったら保存ボタンも無効に戻る。申し送り#10)
       setForm((f) => {
-        const key = selectedChipKey(f)
-        if (key === null || isChipAvailable(maintenanceChips(list), key)) return f
-        return { ...f, type: null, customItemId: null, typeLabel: '' }
+        const retained = retainAvailableChipKeys(maintenanceChips(list), [...f.selectedKeys])
+        if (retained.length === f.selectedKeys.size) return f
+        const selectedKeys = new Set(retained)
+        return {
+          ...f,
+          selectedKeys,
+          typeLabel: selectedKeys.has(OTHER_CHIP_KEY) ? f.typeLabel : '',
+        }
       })
     })()
     return () => {
       cancelled = true
     }
   }, [selectedVehicle])
+
+  const chips = useMemo(() => maintenanceChips(items), [items])
 
   /** ✕ の戻り先: 呼び出し元(ホーム / S-10)。既定は S-06 */
   const closeRoute = () =>
@@ -306,33 +336,25 @@ export function MaintNewScreen({
 
   if (!selectedVehicle) return null
 
-  const result = validateMaintenanceRecord(
-    { type: form.type, date: form.date, odo: toNum(form.odo), cost: toNum(form.cost) },
-    { previousOdo: latestFuelOdo },
-  )
+  const result = validateForm(form, latestFuelOdo)
 
   const handleSave = async () => {
     if (!result.canSave || saving) return
     setSaving(true)
     try {
-      await maintenanceRepository.create({
+      // 選んだ項目をまとめて1回で記録する(1項目なら groupId は付かず従来と同じ形)。
+      // ユーザー追加項目はIDで保存される = リマインダーのリセット条件(§5.3c)
+      const saved = await maintenanceRepository.createGroup({
         vehicleId: selectedVehicle.id,
-        type: form.type!,
-        // ユーザー追加項目はIDで保存する(これがリマインダーのリセット条件。§5.3c ハマりどころ)。
-        // typeLabel は項目名が自動で入るので渡さない
-        customItemId: form.customItemId ?? undefined,
-        typeLabel:
-          form.type === 'other' && form.customItemId === null
-            ? form.typeLabel.trim() || undefined
-            : undefined,
+        targets: selectedChipTargets(chips, form.selectedKeys, { otherName: form.typeLabel }),
         date: form.date,
         odo: toNum(form.odo)!,
-        cost: toNum(form.cost),
+        cost: toNum(form.cost), // 作業全体で1つ(先頭レコードに入る)
         shopName: form.shopName.trim() || undefined,
         memo: form.memo.trim() || undefined,
       })
-      // リマインダーは次回目安が自動で更新されるため、追加の確認やリセット操作は不要
-      showToast('メンテ記録を保存しました')
+      // リマインダーは**全項目の**次回目安が自動で更新されるため、追加の確認やリセット操作は不要
+      showToast(maintenanceSavedToast(saved.length))
       navigate({ name: 'maint-list' })
     } catch (err) {
       console.error('メンテ記録の保存に失敗:', err)
@@ -349,8 +371,10 @@ export function MaintNewScreen({
         <MaintFormFields
           form={form}
           setForm={setForm}
+          chips={chips}
+          chipsExpanded={chipsExpanded}
+          setChipsExpanded={setChipsExpanded}
           latestFuelOdo={latestFuelOdo}
-          items={items}
         />
       </div>
       <div className="savebar">
@@ -367,51 +391,67 @@ export function MaintNewScreen({
   )
 }
 
-/* ================================================== S-06 詳細・編集(S-04と同構成) */
+/* ================================================== S-06 詳細・編集(作業単位) */
 
 export function MaintDetailScreen({ id }: { id: string }) {
   const { navigate, showToast } = useApp()
-  const [record, setRecord] = useState<MaintenanceRecord | null>(null)
+  /** この作業のレコード(**表示順**)。グループなら2件以上 */
+  const [members, setMembers] = useState<MaintenanceRecord[]>([])
   /** この記録の対象車両(record.vehicleId)。選択中車両とは別物なので必ずこちらを使う */
   const [vehicle, setVehicle] = useState<Vehicle | null>(null)
   const [form, setForm] = useState<FormState | null>(null)
+  /** 開いた時点で選択されていた項目(= 外した項目の判定に使う) */
+  const [initialKeys, setInitialKeys] = useState<string[]>([])
+  const [chips, setChips] = useState<MaintenanceChip[]>([])
+  /** 項目名の解決用(アーカイブ済みも含む) */
+  const [allItems, setAllItems] = useState<MaintenanceItem[]>([])
   const [latestFuelOdo, setLatestFuelOdo] = useState<number | null>(null)
-  const [items, setItems] = useState<MaintenanceItem[]>([])
+  // 編集画面は常に選択が1件以上あるので**展開して開く**(5.17.3 自動展開)
+  const [chipsExpanded, setChipsExpanded] = useState(true)
   const [confirmDelete, setConfirmDelete] = useState(false)
+  /** 項目を外した保存の最終確認(取り消せない削除が起きる保存にだけ出す) */
+  const [confirmRemove, setConfirmRemove] = useState(false)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     let cancelled = false
     void (async () => {
-      const rec = await maintenanceRepository.getById(id)
-      if (cancelled || !rec) {
-        if (!rec) navigate({ name: 'maint-list' })
+      // 記録IDから**その作業の全メンバー**を引く(グループのメンバーIDでもよい)
+      const work = await maintenanceRepository.getWork({ recordId: id })
+      if (cancelled || work.length === 0) {
+        if (work.length === 0) navigate({ name: 'maint-list' })
         return
       }
-      const [latest, veh, list] = await Promise.all([
-        fuelRecordRepository.latestByVehicle(rec.vehicleId),
-        vehicleRepository.getById(rec.vehicleId),
+      const vehicleId = work[0].vehicleId
+      const [latest, veh, active, all] = await Promise.all([
+        fuelRecordRepository.latestByVehicle(vehicleId),
+        vehicleRepository.getById(vehicleId),
         // チップは**この記録の車両**の項目(選択中車両ではない)
-        maintenanceItemRepository.listByVehicle(rec.vehicleId),
+        maintenanceItemRepository.listByVehicle(vehicleId),
+        maintenanceItemRepository.listByVehicle(vehicleId, { includeArchived: true }),
       ])
       if (cancelled) return
-      // 項目を削除(アーカイブ)した後はチップが無い。その場合は「その他」+ typeLabel で
-      // 記録の内容を失わないように表示する(S-05「編集時」)
-      const chipExists =
-        rec.customItemId !== undefined && list.some((item) => item.id === rec.customItemId)
-      setRecord(rec)
+      // S-10 で削除(アーカイブ)した項目の記録が含まれる場合は、その項目のチップを
+      // **この画面でだけ復活させる**(申し送り#17。「その他」へのフォールバックは廃止)
+      const keys = workTargetKeys(work, all)
+      // **費用は作業全体で1つ**。レコードの cost を直接見ると2件目以降が0円に見える
+      const cost = readWorkCost(work, all)
+      setMembers(work)
       setVehicle(veh ?? null)
       setLatestFuelOdo(latest?.odo ?? null)
-      setItems(list)
+      setAllItems(all)
+      setChips(maintenanceChipsForWork(active, work, { allItems: all }))
+      setInitialKeys(keys)
       setForm({
-        type: rec.type,
-        customItemId: chipExists ? rec.customItemId! : null,
-        typeLabel: rec.typeLabel ?? '',
-        date: rec.date,
-        odo: String(rec.odo),
-        cost: rec.cost !== null ? String(rec.cost) : '',
-        shopName: rec.shopName ?? '',
-        memo: rec.memo ?? '',
+        selectedKeys: new Set(keys),
+        // 分類なしの「その他」の自由記述名(そのレコードが無ければ空)
+        typeLabel: work.find((r) => r.type === 'other' && !r.customItemId)?.typeLabel ?? '',
+        date: work[0].date,
+        odo: String(work[0].odo),
+        // null = 未入力 / 0 = 0円 を区別する(空欄なら null を渡す)
+        cost: cost !== null ? String(cost) : '',
+        shopName: work[0].shopName ?? '',
+        memo: work[0].memo ?? '',
       })
     })()
     return () => {
@@ -419,7 +459,15 @@ export function MaintDetailScreen({ id }: { id: string }) {
     }
   }, [id, navigate])
 
-  if (!record || !form) {
+  /** 保存したら消える項目(外したチップ)の名前。警告チップ・確認ダイアログで使う */
+  const removedLabels = useMemo(() => {
+    if (form === null) return []
+    return initialKeys
+      .filter((key) => !form.selectedKeys.has(key))
+      .map((key) => chips.find((chip) => chip.key === key)?.label ?? 'その他')
+  }, [form, initialKeys, chips])
+
+  if (form === null || members.length === 0) {
     return (
       <section className="screen">
         <ModalAppBar
@@ -431,47 +479,51 @@ export function MaintDetailScreen({ id }: { id: string }) {
     )
   }
 
-  const result = validateMaintenanceRecord(
-    { type: form.type, date: form.date, odo: toNum(form.odo), cost: toNum(form.cost) },
-    { previousOdo: latestFuelOdo },
-  )
+  const result = validateForm(form, latestFuelOdo)
+  /** 保存済みの作業(削除ボタン・確認ダイアログの件数はこちらを使う) */
+  const work = buildWork(members, allItems)
 
-  const handleSave = async () => {
+  const save = async () => {
     if (!result.canSave || saving) return
     setSaving(true)
     try {
-      await maintenanceRepository.update(record.id, {
-        type: form.type!,
-        // 項目のチップを選び直したら付け替え、既定種別・分類なしに変えたら null でクリア
-        customItemId: form.customItemId,
-        // 空欄 = null で「クリア」。undefined は「変更なし」になり旧値が残るので使わない。
-        // 種別を「その他」→ 他種別に変えた場合も null で旧ラベルを確実に消す
-        // (追加項目を選んだ場合は項目名がリポジトリ側で自動で入る)
-        typeLabel:
-          form.type === 'other' && form.customItemId === null
-            ? form.typeLabel.trim() || null
-            : null,
-        date: form.date,
-        odo: toNum(form.odo)!,
-        cost: toNum(form.cost),
-        shopName: form.shopName.trim() || null,
-        memo: form.memo.trim() || null,
-      })
-      showToast('変更を保存しました')
+      // 項目の増減 + 共有値を1トランザクションで保存する。**外した項目のレコードは削除され**、
+      // 費用を持つ先頭を外した場合は金額が新しい先頭へ移る(申し送り#7b)
+      const saved = await maintenanceRepository.updateWork(
+        { recordId: id },
+        {
+          targets: selectedChipTargets(chips, form.selectedKeys, { otherName: form.typeLabel }),
+          date: form.date,
+          odo: toNum(form.odo)!,
+          cost: toNum(form.cost),
+          shopName: form.shopName.trim() || null, // null = クリア
+          memo: form.memo.trim() || null,
+        },
+      )
+      setConfirmRemove(false)
+      showToast(maintenanceUpdatedToast(saved.length, members.length - saved.length))
       navigate({ name: 'maint-list' })
     } catch (err) {
       console.error('メンテ記録の更新に失敗:', err)
+      setConfirmRemove(false)
       showToast('保存に失敗しました。もう一度お試しください')
     } finally {
       setSaving(false)
     }
   }
 
+  /** 保存: 外した項目があるときだけ確認ダイアログを通す(足しただけ・他の欄だけなら出さない) */
+  const handleSave = () => {
+    if (!result.canSave || saving) return
+    if (removedLabels.length > 0) setConfirmRemove(true)
+    else void save()
+  }
+
   const handleDelete = async () => {
     try {
-      await maintenanceRepository.remove(record.id)
+      const deleted = await maintenanceRepository.removeWork({ recordId: id })
       setConfirmDelete(false)
-      showToast('記録を削除しました')
+      showToast(maintenanceDeletedToast(deleted))
       navigate({ name: 'maint-list' })
     } catch (err) {
       console.error('メンテ記録の削除に失敗:', err)
@@ -479,6 +531,9 @@ export function MaintDetailScreen({ id }: { id: string }) {
       showToast('削除に失敗しました。もう一度お試しください')
     }
   }
+
+  const removeConfirm = removedTargetsConfirm(removedLabels)
+  const deleteNote = deleteWorkConfirmNote(work.itemCount)
 
   return (
     <section className="screen">
@@ -493,31 +548,52 @@ export function MaintDetailScreen({ id }: { id: string }) {
           setForm={(update) =>
             setForm((f) => (f === null ? f : typeof update === 'function' ? update(f) : update))
           }
+          chips={chips}
+          chipsExpanded={chipsExpanded}
+          setChipsExpanded={setChipsExpanded}
           latestFuelOdo={latestFuelOdo}
           fixedVehicle={vehicle}
-          items={items}
+          removedLabels={removedLabels}
         />
         <button className="btn danger-text" onClick={() => setConfirmDelete(true)}>
-          この記録を削除する
+          {deleteWorkButtonLabel(work.itemCount)}
         </button>
       </div>
       <div className="savebar">
-        <button
-          className="btn primary"
-          disabled={!result.canSave || saving}
-          onClick={() => void handleSave()}
-        >
+        <button className="btn primary" disabled={!result.canSave || saving} onClick={handleSave}>
           変更を保存
         </button>
       </div>
 
+      {/* 項目を外した保存の最終確認(ダイアログは折り返せるので項目名を全部出す) */}
+      <ConfirmDialog
+        open={confirmRemove}
+        title={removeConfirm.title}
+        body={removeConfirm.body}
+        confirmLabel="削除して保存"
+        onConfirm={() => void save()}
+        onCancel={() => setConfirmRemove(false)}
+      />
+
+      {/* 作業ごとの削除。グループは含まれる項目名を全部並べる */}
       <ConfirmDialog
         open={confirmDelete}
-        title="このメンテ記録を削除しますか?"
+        title={deleteWorkConfirmTitle(work.itemCount)}
         body={
           <>
-            {maintenanceLabel(record.type, record.typeLabel)} ・ {fmtDateFull(record.date)} ・{' '}
-            {fmtYen(record.cost)}
+            {work.isGroup
+              ? workItemLabels(work, allItems).join(ITEM_LABEL_SEPARATOR)
+              : maintenanceLabel(work.head.type, work.head.typeLabel)}
+            <br />
+            {[fmtDateFull(work.date), `${fmtKm(work.odo)} km`, fmtYen(work.cost)].join(
+              ITEM_LABEL_SEPARATOR,
+            )}
+            {deleteNote !== null && (
+              <>
+                <br />
+                {deleteNote}
+              </>
+            )}
           </>
         }
         confirmLabel="削除する"
@@ -541,7 +617,9 @@ const FILTERS: { key: string; label: string; types: MaintenanceType[] | null }[]
 
 export function MaintHistoryScreen() {
   const { selectedVehicle, navigate } = useApp()
-  const [records, setRecords] = useState<MaintenanceRecord[]>([])
+  /** **作業単位**に畳んだ履歴(日付降順)。グループは1件 */
+  const [works, setWorks] = useState<MaintenanceWork<MaintenanceRecord>[]>([])
+  const [items, setItems] = useState<MaintenanceItem[]>([])
   const [filter, setFilter] = useState('all')
   const [loaded, setLoaded] = useState(false)
 
@@ -549,9 +627,13 @@ export function MaintHistoryScreen() {
     if (!selectedVehicle) return
     let cancelled = false
     void (async () => {
-      const list = await maintenanceRepository.listByVehicle(selectedVehicle.id)
+      const [list, itemList] = await Promise.all([
+        maintenanceRepository.listWorksByVehicle(selectedVehicle.id),
+        maintenanceItemRepository.listByVehicle(selectedVehicle.id, { includeArchived: true }),
+      ])
       if (cancelled) return
-      setRecords(list)
+      setWorks(list)
+      setItems(itemList)
       setLoaded(true)
     })()
     return () => {
@@ -560,10 +642,10 @@ export function MaintHistoryScreen() {
   }, [selectedVehicle])
 
   const activeFilter = FILTERS.find((f) => f.key === filter) ?? FILTERS[0]
-  const visible =
-    activeFilter.types === null
-      ? records
-      : records.filter((r) => activeFilter.types!.includes(r.type))
+  // 種別フィルタは**畳んだ後**に掛ける(申し送り#16)。レコード単位で先に絞ると
+  // 同じ作業の他の項目名が出せず、行が1項目に見えてしまう
+  const visible = works.filter((work) => workMatchesMaintenanceTypes(work, activeFilter.types))
+  const hasGroupRow = visible.some((work) => work.isGroup)
 
   return (
     <section className="screen">
@@ -584,33 +666,26 @@ export function MaintHistoryScreen() {
 
         {loaded && visible.length === 0 ? (
           <div className="empty-state">
-            {records.length === 0
+            {works.length === 0
               ? 'メンテナンス記録はまだありません。右下の「+」から記録しましょう。'
               : 'この種別の記録はありません。'}
           </div>
         ) : (
-          <div className="list">
-            {visible.map((m) => (
-              <button
-                key={m.id}
-                className="row"
-                onClick={() => navigate({ name: 'maint-detail', id: m.id })}
-              >
-                <div className="grow">
-                  <div style={{ fontWeight: 700 }}>{maintenanceLabel(m.type, m.typeLabel)}</div>
-                  <div className="sub num">
-                    {[fmtDateFull(m.date), `${fmtKm(m.odo)} km`, m.shopName]
-                      .filter(Boolean)
-                      .join(' ・ ')}
-                  </div>
-                </div>
-                <div className="num" style={{ fontWeight: 700 }}>
-                  {fmtYen(m.cost)}
-                </div>
-                <ChevronRightIcon size={18} className="chev" />
-              </button>
-            ))}
-          </div>
+          <>
+            <div className="list">
+              {visible.map((work) => (
+                <MaintenanceWorkRow
+                  key={work.head.id}
+                  work={work}
+                  items={items}
+                  filterTypes={activeFilter.types}
+                  // 行タップは**作業単位**で開く(グループ内の1項目だけを開く導線は作らない)
+                  onClick={() => navigate({ name: 'maint-detail', id: work.head.id })}
+                />
+              ))}
+            </div>
+            {hasGroupRow && <p className="list-note">{GROUP_ROW_NOTE}</p>}
+          </>
         )}
         <div style={{ height: 80 }} />
       </div>

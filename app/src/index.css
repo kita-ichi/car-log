@@ -52,6 +52,14 @@
   /* リマインダー(5.16) */
   --rem-bar-h: 48px; /* ホームのバーは高さ固定。件数で変えない(CTAを動かさない) */
   --rem-edge-w: 4px; /* ステータスエッジ(面ではなく線なのでアンバー例外) */
+
+  /* 複数選択チップ・種別チップ一覧(5.17) */
+  --chip-h: 44px; /* 種別チップの高さ */
+  --chip-gap: 8px; /* チップ間の隙間 */
+  /* 折りたたみ時のグリッド高(44×3 + 8×2 = 3行ちょうど)。**件数では畳まない**(5.17.3)。
+     判定(logic/maintenanceChips.ts)はこのトークンの値を読むので、ここだけを直せばよい */
+  --typegrid-clamp: 148px;
+  --chip-check: 16px; /* 非選択でも確保するチェックスロット(幅を変えないため) */
 }
 
 * {
@@ -757,14 +765,108 @@ body {
 .field .station-chips {
   margin-top: 8px;
 }
-/* 種別選択グリッド */
+/* 種別選択グリッド(S-05 / S-06 編集: 複数選択チップ 5.17) */
 .typegrid {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--chip-gap);
 }
 .typegrid .chip {
-  min-height: 44px;
+  min-height: var(--chip-h);
+}
+/* 折りたたみ: **行の境界でちょうど切る**(半端に切れたチップ=誤タップの的を作らない)。
+   覗き見もフェードも付けない — 「続きがある」ことはフッタ行の文言と総数が伝える(5.17.3) */
+.typegrid.clamped {
+  max-height: var(--typegrid-clamp);
+  overflow: hidden;
+}
+/* 見出し行の右端に選択件数を載せる(行を増やさない。5.17.2) */
+.typegrid-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 8px;
+  /* 見出し行は20pxちょうど。クランプ中の種別カードを**260px以内**に収めるための予算
+     (16 + 20 + 8 + 148 + 8 + 44 + 16 = 260。画面設計書 S-05「設計予算」) */
+  line-height: 20px;
+}
+.typegrid-head .card-h {
+  margin: 0;
+  flex: 1;
+}
+.typegrid-count {
+  font-size: 13px;
+  color: var(--c-sub);
+  flex-shrink: 0;
+}
+.typegrid-count.on {
+  font-weight: 700;
+  color: var(--c-ink);
+}
+/* 固定フッタ行(44px・常に表示)。左に「その他」・右に展開トグル。
+   折りたたみが不要な件数でも行自体は出す = 「その他」の位置が永久に動かない */
+.typegrid-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--chip-h);
+  margin-top: var(--chip-gap);
+}
+.typegrid-toggle {
+  margin-left: auto;
+  font-size: 13px;
+  min-height: var(--chip-h); /* タップ領域44px */
+  display: flex;
+  align-items: center;
+  text-align: right;
+}
+/* 複数選択チップ(5.17.1): 非選択でもチェックスロットの幅を確保して
+   **選択で幅が変わらない**ようにする(連続タップ中に折り返しが変わると誤記録になる) */
+.chip.ms {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 14px 6px 10px;
+}
+.chip.ms .ck {
+  width: var(--chip-check);
+  height: var(--chip-check);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+/* 選択しても**文字の太さを変えない**(太字にすると文字幅が増えて折り返しが動く)。
+   選択はネイビー地+白文字+チェックの形で示す(5.17.1) */
+.chip.ms.active {
+  font-weight: 500;
+}
+
+/* まとめて記録した作業の履歴行(GroupRow 5.17.4)— S-06 / S-01 */
+.worktitle {
+  font-weight: 700;
+  /* 項目名を「 ・ 」で連結して1行で出し、入らなければ**後ろを省略**する */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 絞り込み中: 該当しない項目名を淡く描く(どの項目でヒットしたかを示す)。
+   **行の中身自体は絞り込みで変えない** */
+.worktitle .off {
+  color: var(--c-sub);
+}
+/* 行2「◯項目 ・ 日付 ・ ODO ・ 店舗」。収まらない場合は後ろ(店舗名)から省略 */
+.worksub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* リスト下の注記(S-06。グループの行があるときだけ出す) */
+.list-note {
+  font-size: 12px;
+  color: var(--c-sub);
+  margin: 0;
+  padding: 0 4px;
 }
 
 /* セグメントコントロール(車両タイプ) */
