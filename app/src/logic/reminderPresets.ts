@@ -49,6 +49,12 @@ export const CAR_ITEM_PRESETS: readonly ReminderItemPreset[] = [
  *   ローラーやスライドピースのような定期交換部品ではなく、摩耗したら交換する部品で、
  *   スライドピースが劣化したまま走ると削れて傷む。ベルト交換2回に1回の点検を想定した値
  * - クラッチ(クラッチシュー) 30,000km
+ *
+ * **ブレーキパッドもフロント・リアを別項目にする**。ただし減り方はタイヤと逆で、
+ * フロントが制動力の多くを担うぶん先に減る。
+ * - フロントブレーキパッド 8,000km、リアブレーキパッド 12,000km。
+ *   一般的な目安は 5,000〜10,000km(小径タイヤのスクーターは 5,000〜8,000km)で、
+ *   **確実な基準は摩擦材の残量(2mm前後で交換)**。距離は点検のきっかけ
  */
 export const MOTORCYCLE_ITEM_PRESETS: readonly ReminderItemPreset[] = [
   { name: 'フロントタイヤ', intervalKm: 15000, intervalMonths: 60 },
@@ -60,7 +66,8 @@ export const MOTORCYCLE_ITEM_PRESETS: readonly ReminderItemPreset[] = [
   { name: 'スライドピース', intervalKm: 20000 },
   { name: 'プーリー', intervalKm: 40000 },
   { name: 'クラッチ', intervalKm: 30000 },
-  { name: 'ブレーキパッド', intervalKm: 10000 },
+  { name: 'フロントブレーキパッド', intervalKm: 8000 },
+  { name: 'リアブレーキパッド', intervalKm: 12000 },
   { name: 'ブレーキフルード', intervalMonths: 24 },
   { name: 'クーラント', intervalMonths: 24 },
   { name: 'スパークプラグ', intervalKm: 10000 },

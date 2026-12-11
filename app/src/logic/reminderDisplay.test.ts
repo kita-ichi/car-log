@@ -474,6 +474,17 @@ describe('S-10a の候補チップ', () => {
     expect(bike.map((p) => p.name)).not.toContain('タイヤ交換')
   })
 
+  it('バイクのブレーキパッドは前後に分かれ、タイヤとは逆にフロントが先に減る', () => {
+    const bike = itemPresetsFor('motorcycle')
+    const front = bike.find((p) => p.name === 'フロントブレーキパッド')!
+    const rear = bike.find((p) => p.name === 'リアブレーキパッド')!
+    // フロントが制動力の多くを担うため、タイヤ(リアが先に減る)とは前後が逆になる
+    expect(front.intervalKm).toBeLessThan(rear.intervalKm!)
+    expect(bike.map((p) => p.name)).not.toContain('ブレーキパッド')
+    // 車は分けない(4輪は4輪分を一度に替えるのが普通)
+    expect(itemPresetsFor('car').map((p) => p.name)).toContain('ブレーキパッド')
+  })
+
   it('スクーターの駆動系はベルトと同時交換する部品が揃っている', () => {
     const names = itemPresetsFor('motorcycle').map((p) => p.name)
     for (const name of ['ドライブベルト', 'ウエイトローラー', 'スライドピース']) {
