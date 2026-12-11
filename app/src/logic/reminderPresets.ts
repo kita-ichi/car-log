@@ -27,10 +27,24 @@ export const CAR_ITEM_PRESETS: readonly ReminderItemPreset[] = [
   { name: 'タイミングベルト', intervalKm: 100000 },
 ]
 
-/** バイク(motorcycle)の候補 */
+/**
+ * バイク(motorcycle)の候補。
+ *
+ * 駆動系は**チェーン駆動とベルト駆動(スクーター/CVT)の両方**を並べる。
+ * ドライブベルト・プーリー・クラッチはベルト駆動車の消耗品で、
+ * 間隔はメーカー・販売店の推奨による:
+ * - ドライブベルト 20,000km — ヤマハの定期交換部品(ノーマル使用車)。
+ *   シビアコンディションでは 10,000km とされる
+ * - プーリー(ウエイトローラー) 20,000km — 単体では 30,000km 前後とされるが、
+ *   ベルト交換と**同時交換が推奨**されるためベルトに合わせる
+ * - クラッチ(クラッチシュー) 30,000km
+ */
 export const MOTORCYCLE_ITEM_PRESETS: readonly ReminderItemPreset[] = [
   { name: 'チェーン給油・調整', intervalKm: 1000, intervalMonths: 1 },
   { name: 'チェーン・スプロケット', intervalKm: 20000 },
+  { name: 'ドライブベルト', intervalKm: 20000 },
+  { name: 'プーリー', intervalKm: 20000 },
+  { name: 'クラッチ', intervalKm: 30000 },
   { name: 'ブレーキパッド', intervalKm: 10000 },
   { name: 'ブレーキフルード', intervalMonths: 24 },
   { name: 'クーラント', intervalMonths: 24 },
