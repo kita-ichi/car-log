@@ -82,6 +82,24 @@ export class AppDatabase extends Dexie {
       maintenanceItems: 'id, vehicleId',
       reminderRules: 'id, vehicleId',
     })
+
+    // v4: メンテ記録の同時実施(F-23 / MaintenanceRecord.groupId)に groupId 索引を追加
+    //     (2026-12-11)
+    //   - **索引の追加だけ**。既存の索引(id / vehicleId / [vehicleId+date] /
+    //     [vehicleId+type])はそのまま残し、`groupId` を1本足す。値の形は変えないので
+    //     `upgrade()` は不要(Dexie が既存行を再索引するだけで、実データは無変更)
+    //   - `groupId` を**索引にする理由**: グループの取得・更新・削除は
+    //     「この groupId のレコード全部」を引く操作で、車両が分からない入口
+    //     (記録IDから作業を開く S-06 の行タップ)もある。索引が無いと
+    //     maintenanceRecords の全件走査になる
+    //   - **キーを持たないレコードは索引に載らない**(IndexedDB の疎索引)。
+    //     単独記録(= 既存の全レコード)は `groupId` を持たないため、
+    //     `where('groupId')` の検索に一切現れない = 既存データの扱いは変わらない
+    //   - 一覧(S-06 / S-01)はグループを畳むために**車両の全記録を読む**ので
+    //     この索引を使わない(申し送り#16「畳んでから絞る」)
+    this.version(4).stores({
+      maintenanceRecords: 'id, vehicleId, [vehicleId+date], [vehicleId+type], groupId',
+    })
   }
 }
 
