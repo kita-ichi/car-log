@@ -12,8 +12,9 @@
  * **種別は複数選択**(F-23 同時実施)。選択は `key` の集合で持ち、保存時に
  * `selectedChipTargets()` で項目の配列に変換する(1項目 = 1レコード)。
  */
-import type { MaintenanceType } from '../types/models'
+import type { MaintenanceType, VehicleType } from '../types/models'
 import { MAINTENANCE_TYPE_LABELS, MAINTENANCE_TYPE_ORDER } from './labels'
+import { isMaintenanceTypeVisible } from './maintenanceTypeAvailability'
 import { maintenanceTargetKey } from './reminder'
 
 /** チップ1つ。`key` は対象のキー(`maintenanceTargetKey`)と同じ形 */
@@ -28,11 +29,36 @@ export interface MaintenanceChip {
 /** 「その他」(分類なし)のチップキー */
 export const OTHER_CHIP_KEY = maintenanceTargetKey({ type: 'other' })
 
+/** `maintenanceChips()` の車両タイプごとの出し分け */
+export interface MaintenanceChipOptions {
+  /**
+   * 対象車両のタイプ。**当てはまらない既定種別のチップは出さない**
+   * (バイクのタイヤ交換・ワイパー交換。`maintenanceTypeAvailability.ts`)。
+   *
+   * 省略時は `'car'`(= 除外なし・全種別)。**UIからは必ず対象車両のタイプを渡すこと**
+   * (S-05 は選択中の車両、S-06 の詳細・編集は**その記録の車両**)。
+   */
+  vehicleType?: VehicleType
+  /**
+   * 当てはまらなくても**出す**既定種別(逃げ道)。隠したせいで操作できなくなる状態を
+   * 作らないために使う:
+   * - S-06 の編集: その作業に含まれる記録の種別(外して保存するまで編集できる)
+   * - S-05 でリマインダーからプリセットされた種別(記録があって表示されたルールから
+   *   「記録する」で開いたとき、チップが無いと保存できない)
+   */
+  keepTypes?: Iterable<MaintenanceType>
+}
+
 /** 既定8種 → ユーザー追加項目(追加順)→「その他」の順でチップを並べる */
 export function maintenanceChips(
   items: readonly { id: string; name: string }[] = [],
+  options: MaintenanceChipOptions = {},
 ): MaintenanceChip[] {
-  const builtin = MAINTENANCE_TYPE_ORDER.filter((type) => type !== 'other').map((type) => ({
+  const vehicleType = options.vehicleType ?? 'car'
+  const keepTypes = options.keepTypes ?? []
+  const builtin = MAINTENANCE_TYPE_ORDER.filter(
+    (type) => type !== 'other' && isMaintenanceTypeVisible(type, vehicleType, keepTypes),
+  ).map((type) => ({
     key: maintenanceTargetKey({ type }),
     label: MAINTENANCE_TYPE_LABELS[type],
     type,
@@ -57,17 +83,25 @@ export function maintenanceChips(
  * この画面でだけ復活させる**(位置は追加項目の末尾・ラベルはアーカイブ済みマスタ名 →
  * 無ければ記録の `typeLabel`)。外して保存すれば消え、再選択もできる。
  *
+ * **車両タイプに当てはまらない既定種別も同じ扱い**: その作業に記録があるなら
+ * チップを出す(バイクでワイパー交換の記録を開いたときに編集・保存できるように。
+ * `options.vehicleType` を渡さなければ従来どおり全種別が出る)。
+ *
  * **「その他」へのフォールバックは使わない**(申し送り#17): 分類なしの「その他」と
  * 同時に存在すると**1枠に2レコードが衝突**して編集が成立しない(1レコード = 1チップ)。
  *
  * @param items チップに出す項目(= アーカイブ済みを除いた一覧)
  * @param records この作業のレコード(表示順で渡すと復活チップもその順に並ぶ)
  * @param options.allItems 名前の解決に使うマスタ(**アーカイブ済みも含めて**渡す)
+ * @param options.vehicleType **その記録の車両**のタイプ(選択中の車両ではない)
  */
 export function maintenanceChipsForWork(
   items: readonly { id: string; name: string }[],
   records: readonly { type: MaintenanceType; customItemId?: string; typeLabel?: string }[],
-  options: { allItems?: readonly { id: string; name: string }[] } = {},
+  options: {
+    allItems?: readonly { id: string; name: string }[]
+    vehicleType?: VehicleType
+  } = {},
 ): MaintenanceChip[] {
   const shown = new Set(items.map((item) => item.id))
   const revived: { id: string; name: string }[] = []
@@ -82,7 +116,11 @@ export function maintenanceChipsForWork(
         MAINTENANCE_TYPE_LABELS.other,
     })
   }
-  return maintenanceChips([...items, ...revived])
+  return maintenanceChips([...items, ...revived], {
+    vehicleType: options.vehicleType,
+    // この作業に記録がある既定種別は、車両タイプに当てはまらなくても出す(逃げ道)
+    keepTypes: records.map((record) => record.type),
+  })
 }
 
 /**

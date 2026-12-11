@@ -279,6 +279,13 @@ export function MaintNewScreen({
   const { selectedVehicle, navigate, showToast } = useApp()
   /** リマインダーから開いた場合は種別をプリセット(他のチップも足せる・ロックしない) */
   const presetKey = preset ? maintenanceTargetKey(preset) : null
+  /**
+   * プリセットされた既定種別は、車両タイプに当てはまらなくてもチップを出す(逃げ道)。
+   * 記録があって S-10 / ホームに出ているルールから「記録する」で開いた場合に、
+   * チップが無くて保存できない状態を作らないため。
+   */
+  const presetType = preset?.type ?? null
+  const keepTypes = useMemo(() => (presetType !== null ? [presetType] : []), [presetType])
   const [form, setForm] = useState<FormState>({
     selectedKeys: new Set(presetKey !== null ? [presetKey] : []),
     typeLabel: '',
@@ -309,7 +316,11 @@ export function MaintNewScreen({
       // 車両を切り替えたとき、**新しい車両に無いチップの選択だけ**を解除する
       // (残った選択は保つ。0件になったら保存ボタンも無効に戻る。申し送り#10)
       setForm((f) => {
-        const retained = retainAvailableChipKeys(maintenanceChips(list), [...f.selectedKeys])
+        const retained = retainAvailableChipKeys(
+          // チップは**その車両タイプに当てはまる既定種別**+その車両の追加項目
+          maintenanceChips(list, { vehicleType: selectedVehicle.vehicleType, keepTypes }),
+          [...f.selectedKeys],
+        )
         if (retained.length === f.selectedKeys.size) return f
         const selectedKeys = new Set(retained)
         return {
@@ -322,9 +333,16 @@ export function MaintNewScreen({
     return () => {
       cancelled = true
     }
-  }, [selectedVehicle])
+  }, [selectedVehicle, keepTypes])
 
-  const chips = useMemo(() => maintenanceChips(items), [items])
+  const chips = useMemo(
+    () =>
+      maintenanceChips(items, {
+        vehicleType: selectedVehicle?.vehicleType ?? 'car',
+        keepTypes,
+      }),
+    [items, selectedVehicle?.vehicleType, keepTypes],
+  )
 
   /** ✕ の戻り先: 呼び出し元(ホーム / S-10)。既定は S-06 */
   const closeRoute = () =>
@@ -440,7 +458,14 @@ export function MaintDetailScreen({ id }: { id: string }) {
       setVehicle(veh ?? null)
       setLatestFuelOdo(latest?.odo ?? null)
       setAllItems(all)
-      setChips(maintenanceChipsForWork(active, work, { allItems: all }))
+      // 車両タイプに当てはまらない既定種別も、**この作業に記録があれば**チップを出す
+      // (バイクのワイパー交換の記録を開いたときに編集・保存できるようにする)
+      setChips(
+        maintenanceChipsForWork(active, work, {
+          allItems: all,
+          vehicleType: veh?.vehicleType ?? 'car',
+        }),
+      )
       setInitialKeys(keys)
       setForm({
         selectedKeys: new Set(keys),

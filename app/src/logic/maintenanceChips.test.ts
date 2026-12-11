@@ -60,6 +60,53 @@ describe('maintenanceChips(並び順)', () => {
   })
 })
 
+describe('maintenanceChips(車両タイプごとの出し分け)', () => {
+  it('バイクではタイヤ交換・ワイパー交換のチップを出さない(ローテーションは出す)', () => {
+    const chips = maintenanceChips([], { vehicleType: 'motorcycle' })
+    expect(chips.map((c) => c.label)).toEqual([
+      'オイル交換',
+      'オイルフィルタ',
+      'タイヤローテーション',
+      '車検',
+      '法定点検',
+      'バッテリー交換',
+      'その他',
+    ])
+  })
+
+  it('車は従来どおり既定8種+その他(省略時も同じ)', () => {
+    expect(maintenanceChips([], { vehicleType: 'car' })).toEqual(maintenanceChips())
+    expect(maintenanceChips([], { vehicleType: 'car' })).toHaveLength(9)
+  })
+
+  it('ユーザー追加項目と「その他」は車両タイプで減らさない', () => {
+    const chips = maintenanceChips([item('a', 'ドライブベルト')], { vehicleType: 'motorcycle' })
+    expect(chips.map((c) => c.label).slice(-2)).toEqual(['ドライブベルト', 'その他'])
+  })
+
+  it('keepTypes に渡した種別は当てはまらなくても出す(逃げ道・位置は既定の順)', () => {
+    const chips = maintenanceChips([], { vehicleType: 'motorcycle', keepTypes: ['wiper'] })
+    expect(chips.map((c) => c.label)).toEqual([
+      'オイル交換',
+      'オイルフィルタ',
+      'タイヤローテーション',
+      '車検',
+      '法定点検',
+      'バッテリー交換',
+      'ワイパー交換', // 復活(§5.3 の type 順のまま・末尾に寄せない)
+      'その他',
+    ])
+    // タイヤ交換は渡していないので出ない
+    expect(chips.map((c) => c.type)).not.toContain('tire_change')
+  })
+
+  it('keepTypes は車でも何も変えない(除外が無いので増えない)', () => {
+    expect(maintenanceChips([], { vehicleType: 'car', keepTypes: ['wiper'] })).toEqual(
+      maintenanceChips(),
+    )
+  })
+})
+
 describe('splitMaintenanceChips(「その他」を固定フッタ行に出す)', () => {
   it('グリッド本体から「その他」を外す', () => {
     const { grid, other } = splitMaintenanceChips(maintenanceChips([item('a', 'ベルト交換')]))
@@ -147,6 +194,22 @@ describe('maintenanceChipsForWork(削除済み項目のチップを編集画面�
       maintenanceChips([item('a', 'ベルト交換')]),
     )
   })
+
+  it('バイクでも、その作業に記録がある既定種別のチップは出す(逃げ道)', () => {
+    const chips = maintenanceChipsForWork([], [{ type: 'wiper' }], {
+      vehicleType: 'motorcycle',
+    })
+    expect(chips.map((c) => c.type)).toContain('wiper')
+    // 記録が無いタイヤ交換は出ない(編集中の作業に関係しないため)
+    expect(chips.map((c) => c.type)).not.toContain('tire_change')
+  })
+
+  it('バイクで記録が無ければワイパー交換のチップは出ない(新しく選べない)', () => {
+    const chips = maintenanceChipsForWork([], [{ type: 'oil_change' }], {
+      vehicleType: 'motorcycle',
+    })
+    expect(chips.map((c) => c.type)).not.toContain('wiper')
+  })
 })
 
 describe('clampedOutChipKeys(折りたたみは実測した高さで判定する)', () => {
@@ -216,6 +279,18 @@ describe('isChipAvailable / retainAvailableChipKeys(車両切り替え時の選�
 
   it('全部が無い車両に変えたら0件になる(保存ボタンは無効に戻る)', () => {
     expect(retainAvailableChipKeys(maintenanceChips([]), ['custom:x', 'custom:y'])).toEqual([])
+  })
+
+  it('車 → バイクに切り替えたらタイヤ交換の選択だけ解除される', () => {
+    const bikeChips = maintenanceChips([], { vehicleType: 'motorcycle' })
+    expect(
+      retainAvailableChipKeys(bikeChips, [
+        'builtin:oil_change',
+        'builtin:tire_change',
+        'builtin:wiper',
+        'builtin:tire_rotation',
+      ]),
+    ).toEqual(['builtin:oil_change', 'builtin:tire_rotation'])
   })
 })
 
