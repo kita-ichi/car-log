@@ -462,6 +462,31 @@ describe('S-10a の候補チップ', () => {
     expect(car.find((p) => p.name === 'クーラント')?.intervalKm).toBeUndefined()
   })
 
+  it('バイクのタイヤはフロント・リアに分かれ、リアの方が短い', () => {
+    const bike = itemPresetsFor('motorcycle')
+    const front = bike.find((p) => p.name === 'フロントタイヤ')
+    const rear = bike.find((p) => p.name === 'リアタイヤ')
+    // リアは駆動力を受けるぶん先に減る(1項目にまとめない理由そのもの)
+    expect(rear!.intervalKm).toBeLessThan(front!.intervalKm!)
+    // ゴムの劣化を拾うため、距離だけでなく期間も併せて持つ
+    expect(front!.intervalMonths).toBe(60)
+    expect(rear!.intervalMonths).toBe(60)
+    expect(bike.map((p) => p.name)).not.toContain('タイヤ交換')
+  })
+
+  it('スクーターの駆動系はベルトと同時交換する部品が揃っている', () => {
+    const names = itemPresetsFor('motorcycle').map((p) => p.name)
+    for (const name of ['ドライブベルト', 'ウエイトローラー', 'スライドピース']) {
+      expect(names).toContain(name)
+    }
+    const bike = itemPresetsFor('motorcycle')
+    const belt = bike.find((p) => p.name === 'ドライブベルト')!.intervalKm
+    // 同時交換が基本なのでベルトと同じ間隔。プーリー本体は定期交換部品ではなく長め
+    expect(bike.find((p) => p.name === 'ウエイトローラー')!.intervalKm).toBe(belt)
+    expect(bike.find((p) => p.name === 'スライドピース')!.intervalKm).toBe(belt)
+    expect(bike.find((p) => p.name === 'プーリー')!.intervalKm).toBeGreaterThan(belt!)
+  })
+
   it('すでに同名の項目がある候補は出さない', () => {
     const names = availableItemPresets('car', ['ベルト交換', ' クーラント ']).map((p) => p.name)
     expect(names).not.toContain('ベルト交換')
