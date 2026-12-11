@@ -25,6 +25,11 @@ export {
   type MaintenanceRecordInput,
   type MaintenanceRecordUpdate,
   type MaintenanceRepository,
+  // 同時実施(グループ記録・F-23)
+  type MaintenanceGroupInput,
+  type MaintenanceTargetInput,
+  type MaintenanceWorkRef,
+  type MaintenanceWorkUpdate,
 } from './maintenanceRepository'
 export {
   maintenanceItemRepository,
