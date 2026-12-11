@@ -6,7 +6,8 @@
  * (車種・使用環境で適正値は変わるため、UIでも「よく使う項目」として提示する)。
  */
 import type { MaintenanceType, VehicleType } from '../types/models'
-import { MAINTENANCE_TYPE_LABELS, MAINTENANCE_TYPE_ORDER } from './labels'
+import { MAINTENANCE_TYPE_LABELS } from './labels'
+import { maintenanceTypesFor } from './maintenanceTypeAvailability'
 
 /** 候補チップ1件(タップで項目名と推奨間隔を同時に埋める) */
 export interface ReminderItemPreset {
@@ -92,16 +93,25 @@ export function availableItemPresets(
  * ここから**既定種別ルール**として作れるようにする。
  *
  * 「その他」は複数の項目が混ざるのでルールの対象にできない(除外する)。
+ *
+ * **その車両タイプに当てはまらない種別は候補に出さない**(バイクのタイヤ交換・
+ * ワイパー交換。`maintenanceTypeAvailability.ts`)。ここは「新しく作る」入口なので
+ * 記録があるかどうかは見ない(= 逃げ道を作らない。バイクでフロント/リアのタイヤを
+ * 足せるよう、下の `availableItemPresets()` の候補が別に並ぶ)。
+ *
+ * @param existingRules その車両の**全ルール**(隠れているルールも含めて渡す。
+ *   除いて渡すと、すでにあるルールと同じ対象の候補を出してしまう)
  */
 export function availableBuiltinTargets(
   existingRules: readonly { maintenanceType: MaintenanceType; customItemId?: string }[],
+  vehicleType: VehicleType,
 ): { type: MaintenanceType; name: string }[] {
   const taken = new Set(
     existingRules.filter((rule) => !rule.customItemId).map((rule) => rule.maintenanceType),
   )
-  return MAINTENANCE_TYPE_ORDER.filter((type) => type !== 'other' && !taken.has(type)).map(
-    (type) => ({ type, name: MAINTENANCE_TYPE_LABELS[type] }),
-  )
+  return maintenanceTypesFor(vehicleType)
+    .filter((type) => type !== 'other' && !taken.has(type))
+    .map((type) => ({ type, name: MAINTENANCE_TYPE_LABELS[type] }))
 }
 
 /** 距離間隔のクイック選択(km) */

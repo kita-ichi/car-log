@@ -505,15 +505,37 @@ describe('S-10a の候補チップ', () => {
       { maintenanceType: 'wiper' as MaintenanceType },
       { maintenanceType: 'other' as MaintenanceType, customItemId: 'item-1' },
     ]
-    expect(availableBuiltinTargets(rules)).toEqual([{ type: 'tire_change', name: 'タイヤ交換' }])
+    expect(availableBuiltinTargets(rules, 'car')).toEqual([
+      { type: 'tire_change', name: 'タイヤ交換' },
+    ])
   })
 
   it('既定種別にルールがあれば候補から消える・「その他」は候補にしない', () => {
-    const all = availableBuiltinTargets([])
+    const all = availableBuiltinTargets([], 'car')
     expect(all.map((t) => t.type)).not.toContain('other')
     expect(all[0].type).toBe('oil_change')
     expect(
-      availableBuiltinTargets([{ maintenanceType: 'tire_change' }]).map((t) => t.type),
+      availableBuiltinTargets([{ maintenanceType: 'tire_change' }], 'car').map((t) => t.type),
     ).not.toContain('tire_change')
+  })
+
+  it('バイクではタイヤ交換・ワイパー交換を候補に出さない(ローテーションは出す)', () => {
+    const types = availableBuiltinTargets([], 'motorcycle').map((t) => t.type)
+    expect(types).not.toContain('tire_change')
+    expect(types).not.toContain('wiper')
+    expect(types).toContain('tire_rotation')
+    expect(types).toContain('oil_change')
+  })
+
+  it('バイクで既定ルール6件があれば先頭候補は出ない(車のタイヤ交換に相当する候補が無い)', () => {
+    const rules = [
+      { maintenanceType: 'oil_change' as MaintenanceType },
+      { maintenanceType: 'oil_filter' as MaintenanceType },
+      { maintenanceType: 'tire_rotation' as MaintenanceType },
+      { maintenanceType: 'shaken' as MaintenanceType },
+      { maintenanceType: 'legal_inspection' as MaintenanceType },
+      { maintenanceType: 'battery' as MaintenanceType },
+    ]
+    expect(availableBuiltinTargets(rules, 'motorcycle')).toEqual([])
   })
 })

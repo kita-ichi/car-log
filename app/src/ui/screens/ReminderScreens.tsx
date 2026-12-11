@@ -486,10 +486,14 @@ export function ReminderItemScreen({ ruleId }: { ruleId?: string }) {
     }
   }
 
-  /** 候補チップ(追加時のみ)。先頭に「既定の種別でルールが無いもの」 */
-  const builtinCandidates = availableBuiltinTargets(rules)
+  /**
+   * 候補チップ(追加時のみ)。先頭に「既定の種別でルールが無いもの」。
+   * 車両タイプに当てはまらない既定種別(バイクのタイヤ交換)は候補に出さない。
+   */
+  const vehicleType = selectedVehicle?.vehicleType ?? 'car'
+  const builtinCandidates = availableBuiltinTargets(rules, vehicleType)
   const presets = availableItemPresets(
-    selectedVehicle?.vehicleType ?? 'car',
+    vehicleType,
     items.map((i) => i.name),
   )
   /** 既定の項目名は変更できない(表示のみ) */
