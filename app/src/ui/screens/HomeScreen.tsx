@@ -16,22 +16,16 @@ import {
 import { calculateFuelStats, calculateMonthlyFuelCost } from '../../logic/fuelEconomy'
 import type { ReminderJudgement } from '../../logic/reminder'
 import { homeAlerts, pickHomeReminder } from '../../logic/reminderDisplay'
+import type { MaintenanceWork } from '../../logic/maintenanceGroup'
 import { maintenanceTargetLabel } from '../../logic/labels'
 import { useApp } from '../AppContext'
 import { ListAppBar } from '../components'
+import { MaintenanceWorkRow } from '../maintenance'
 import { ReminderBar } from '../reminders'
 import { FuelIcon, WrenchIcon } from '../icons'
 import { PhotoFill, firstUsableSize, usePhotoLoadState, useVehiclePhoto } from '../photo'
 import { HERO_FRAME } from '../../logic/photoEditor'
-import {
-  fmtDateFull,
-  fmtEconomy,
-  fmtInt,
-  fmtKm,
-  fmtYen,
-  maintenanceLabel,
-  todayLabel,
-} from '../format'
+import { fmtEconomy, fmtInt, todayLabel } from '../format'
 
 /** スパークライン(直近12回の確定燃費)— インラインSVG */
 function Sparkline({ values }: { values: number[] }) {
@@ -80,7 +74,8 @@ interface ReminderState {
 export function HomeScreen() {
   const { selectedVehicle, navigate, waitForReminderSeed } = useApp()
   const [records, setRecords] = useState<FuelRecord[]>([])
-  const [maintenances, setMaintenances] = useState<MaintenanceRecord[]>([])
+  /** 直近のメンテナンス: **作業単位**で数える(グループは1行。申し送り#8) */
+  const [maintenances, setMaintenances] = useState<MaintenanceWork<MaintenanceRecord>[]>([])
   const [reminder, setReminder] = useState<ReminderState>({ judgements: [], items: [] })
 
   useEffect(() => {
@@ -91,15 +86,16 @@ export function HomeScreen() {
       // 燃費の数値とリマインダーを**同じ state 更新で描く**ことで、
       // バーが後から挿入されて CTA が二度動くのを防ぐ(設計書 S-01 / 申し送り#8)
       await waitForReminderSeed()
-      const [fuels, maints, status, items] = await Promise.all([
+      const [fuels, works, status, items] = await Promise.all([
         fuelRecordRepository.listByVehicle(selectedVehicle.id, 'asc'),
-        maintenanceRepository.listByVehicle(selectedVehicle.id),
+        // 1回の入庫でカードが埋まらないよう、グループを1行に畳んでから3件取る
+        maintenanceRepository.listWorksByVehicle(selectedVehicle.id),
         reminderRepository.evaluateForVehicle(selectedVehicle.id),
         maintenanceItemRepository.listByVehicle(selectedVehicle.id, { includeArchived: true }),
       ])
       if (cancelled) return
       setRecords(fuels)
-      setMaintenances(maints.slice(0, 3))
+      setMaintenances(works.slice(0, 3))
       setReminder({ judgements: status.judgements, items })
     })()
     return () => {
@@ -279,24 +275,14 @@ export function HomeScreen() {
               メンテナンス記録はまだありません
             </p>
           ) : (
-            maintenances.map((m) => (
-              <button
-                key={m.id}
-                className="row"
-                onClick={() => navigate({ name: 'maint-detail', id: m.id })}
-              >
-                <div className="grow">
-                  <div style={{ fontWeight: 700 }}>{maintenanceLabel(m.type, m.typeLabel)}</div>
-                  <div className="sub num">
-                    {[fmtDateFull(m.date), `${fmtKm(m.odo)} km`, m.shopName]
-                      .filter(Boolean)
-                      .join(' ・ ')}
-                  </div>
-                </div>
-                <div className="num" style={{ fontWeight: 700 }}>
-                  {fmtYen(m.cost)}
-                </div>
-              </button>
+            maintenances.map((work) => (
+              <MaintenanceWorkRow
+                key={work.head.id}
+                work={work}
+                items={reminder.items}
+                onClick={() => navigate({ name: 'maint-detail', id: work.head.id })}
+                showChevron={false}
+              />
             ))
           )}
         </div>
