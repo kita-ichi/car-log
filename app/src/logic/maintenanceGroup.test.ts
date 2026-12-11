@@ -205,7 +205,7 @@ describe('assignWorkCosts(費用の付け替え・申し送り#7b)', () => {
   it('費用を素朴に合計しても二重計上にならない(申し送り#4)', () => {
     const members = [record('oil', 'oil_change'), record('filter', 'oil_filter'), record('belt', 'tire_change')]
     const costs = assignWorkCosts(members, 12800, items)
-    const total = [...costs.values()].reduce((sum, cost) => sum + (cost ?? 0), 0)
+    const total = [...costs.values()].reduce<number>((sum, cost) => sum + (cost ?? 0), 0)
     expect(total).toBe(12800)
   })
 })

@@ -137,6 +137,36 @@ const maintCustom: MaintenanceRecord = {
   cost: 28000,
 }
 
+/**
+ * 同時実施(F-23)のグループ記録2件。
+ * 同じ groupId / 日付 / ODO / 店舗 / メモ を共有し、**費用は先頭レコードだけ**が持つ。
+ */
+const maintGroupHead: MaintenanceRecord = {
+  id: 'm4',
+  createdAt: '2026-12-06T10:00:00.000Z',
+  updatedAt: '2026-12-06T10:00:00.000Z',
+  vehicleId: 'v1',
+  type: 'oil_change',
+  groupId: 'grp1',
+  date: '2026-12-06',
+  odo: 53000,
+  cost: 12800,
+  shopName: 'レッドバロン',
+}
+
+const maintGroupMember: MaintenanceRecord = {
+  id: 'm5',
+  createdAt: '2026-12-06T10:00:00.000Z',
+  updatedAt: '2026-12-06T10:00:00.000Z',
+  vehicleId: 'v1',
+  type: 'oil_filter',
+  groupId: 'grp1',
+  date: '2026-12-06',
+  odo: 53000,
+  cost: null,
+  shopName: 'レッドバロン',
+}
+
 /** ユーザー追加のメンテ項目(F-12 §5.3b) */
 const customItem: MaintenanceItem = {
   id: 'item1',
@@ -259,8 +289,8 @@ describe('JSONバックアップ', () => {
     expect(parsed.data.vehicles[0].photoAdjust).toEqual(adjust)
   })
 
-  it('スキーマバージョンは 4(リマインダーの追加で +1)', () => {
-    expect(BACKUP_SCHEMA_VERSION).toBe(4)
+  it('スキーマバージョンは 5(メンテ記録の同時実施の追加で +1)', () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(5)
   })
 
   it('旧バージョン(v1 / v2)のファイルもそのまま読める(photoAdjust は追加のみ)', () => {
@@ -355,6 +385,53 @@ describe('バックアップへのリマインダーの格納', () => {
     // シード印が無いファイル = 未シード扱い(空配列)
     expect(parsed.data.settings.reminderSeededVehicleIds).toBeUndefined()
     expect(parsed.data.settings.reminderSeededVehicleIds ?? []).toEqual([])
+  })
+})
+
+// ---------------------------------------------------------------------------
+// メンテ記録の同時実施(F-23)のバックアップ — schemaVersion 5
+// ---------------------------------------------------------------------------
+
+describe('バックアップへの同時実施(groupId)の格納', () => {
+  const grouped: BackupData = {
+    ...fullData,
+    maintenanceRecords: [maintFull, maintGroupHead, maintGroupMember],
+  }
+
+  it('同じ作業のレコードが同じ groupId を保って往復する', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(grouped, '2026-12-11T12:00:00.000Z')),
+    ) as BackupFile
+    const members = parsed.data.maintenanceRecords.filter((r) => r.groupId === 'grp1')
+    expect(members).toHaveLength(2)
+    expect(members.map((r) => r.type)).toEqual(['oil_change', 'oil_filter'])
+    // 費用は先頭1件だけ(復元してもグループの合計が二重にならない)
+    expect(members.map((r) => r.cost)).toEqual([12800, null])
+  })
+
+  it('単独記録には groupId のキー自体が無い(従来と同じ形)', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(grouped, '2026-12-11T12:00:00.000Z')),
+    ) as BackupFile
+    const single = parsed.data.maintenanceRecords.find((r) => r.id === 'm1')!
+    expect(single.groupId).toBeUndefined()
+  })
+
+  it('旧バージョン(v1〜v4)のファイルもそのまま読める(追加のみ)', () => {
+    // v4 相当のファイル = メンテ記録に groupId キーが無い
+    const oldFile = {
+      format: BACKUP_FORMAT,
+      schemaVersion: 4,
+      exportedAt: '2026-11-27T12:00:00.000Z',
+      includesPhotos: false,
+      data: { ...fullData },
+    }
+    const parsed = JSON.parse(JSON.stringify(oldFile)) as BackupFile
+    // すべて単独記録として読める(データ変換は不要)
+    expect(parsed.data.maintenanceRecords.every((r) => r.groupId === undefined)).toBe(true)
+    expect(parsed.data.maintenanceRecords).toHaveLength(3)
+    // リマインダー(F-12)の情報も従来どおり読める
+    expect(parsed.data.maintenanceRecords.find((r) => r.id === 'm3')?.customItemId).toBe('item1')
   })
 })
 
@@ -537,17 +614,19 @@ describe('buildFuelCsv', () => {
 describe('buildMaintenanceCsv', () => {
   it('BOM付き・日本語ヘッダで生成される', () => {
     const lines = csvLines(buildMaintenanceCsv([vehicleFull], [maintFull]))
-    expect(lines[0]).toBe('日付,車両名,種別,ODO(km),費用(円),店舗,メモ')
+    expect(lines[0]).toBe(
+      '日付,車両名,種別,ODO(km),費用(円・作業ごとに1行),店舗,メモ,同時実施ID,同時実施の項目数',
+    )
   })
 
-  it('種別は日本語ラベルになる', () => {
+  it('種別は日本語ラベルになる(単独記録は同時実施の列が空欄)', () => {
     const lines = csvLines(buildMaintenanceCsv([vehicleFull], [maintFull]))
-    expect(lines[1]).toBe('2026-07-02,ノート,オイル交換,10500,4800,オートバックス,0W-20')
+    expect(lines[1]).toBe('2026-07-02,ノート,オイル交換,10500,4800,オートバックス,0W-20,,')
   })
 
   it('「その他」は自由記述名(typeLabel)を優先し、費用不明は空欄になる', () => {
     const lines = csvLines(buildMaintenanceCsv([vehicleArchived], [maintMinimal]))
-    expect(lines[1]).toBe('2026-07-11,MT-07,チェーン清掃,18300,,,')
+    expect(lines[1]).toBe('2026-07-11,MT-07,チェーン清掃,18300,,,,,')
   })
 
   it('費用0円は空欄ではなく 0 と出る(0円可の仕様)', () => {
@@ -566,6 +645,69 @@ describe('buildMaintenanceCsv', () => {
     )
     expect(lines[1]).toContain('ノート')
     expect(lines[2]).toContain('MT-07')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// メンテナンス記録 CSV — 同時実施(F-23)
+// ---------------------------------------------------------------------------
+
+describe('buildMaintenanceCsv(同時実施)', () => {
+  it('行は項目ごとに1行のまま(まとめない)', () => {
+    const lines = csvLines(
+      buildMaintenanceCsv([vehicleFull], [maintGroupHead, maintGroupMember], [customItem]),
+    )
+    expect(lines).toHaveLength(3) // ヘッダ + 2項目
+    expect(lines[1]).toContain('オイル交換')
+    expect(lines[2]).toContain('オイルフィルタ')
+  })
+
+  it('同じ作業の行は同時実施IDで結びつき、項目数が入る', () => {
+    const lines = csvLines(
+      buildMaintenanceCsv([vehicleFull], [maintGroupHead, maintGroupMember], [customItem]),
+    )
+    expect(lines[1].endsWith(',grp1,2')).toBe(true)
+    expect(lines[2].endsWith(',grp1,2')).toBe(true)
+  })
+
+  it('費用は作業ごとに1行だけ(列をそのまま合計しても二重計上しない)', () => {
+    const lines = csvLines(
+      buildMaintenanceCsv(
+        [vehicleFull],
+        [maintGroupHead, maintGroupMember, maintFull],
+        [customItem],
+      ),
+    )
+    // 費用列(5列目)を合計 = 作業の合計 12,800 + 単独記録 4,800
+    const total = lines
+      .slice(1)
+      .map((line) => Number(line.split(',')[4] || 0))
+      .reduce((sum, cost) => sum + cost, 0)
+    expect(total).toBe(17600)
+    // 金額が入っているのは作業の先頭行だけ
+    const groupRows = lines.slice(1).filter((line) => line.includes(',grp1,'))
+    expect(groupRows.map((line) => line.split(',')[4])).toEqual(['12800', ''])
+  })
+
+  it('同じ作業の行は隣に並び、作業の中は表示順(費用を持つ行が先頭)になる', () => {
+    const lines = csvLines(
+      // あえて逆順で渡す(オイルフィルタ → オイル交換)
+      buildMaintenanceCsv([vehicleFull], [maintGroupMember, maintGroupHead], [customItem]),
+    )
+    expect(lines[1]).toContain('オイル交換')
+    expect(lines[1].split(',')[4]).toBe('12800')
+    expect(lines[2]).toContain('オイルフィルタ')
+  })
+
+  it('共有の日付・ODO・店舗は各行に出る(表計算で項目ごとに追える)', () => {
+    const lines = csvLines(
+      buildMaintenanceCsv([vehicleFull], [maintGroupHead, maintGroupMember], [customItem]),
+    )
+    for (const line of lines.slice(1)) {
+      expect(line.startsWith('2026-12-06,ノート,')).toBe(true)
+      expect(line).toContain('53000')
+      expect(line).toContain('レッドバロン')
+    }
   })
 })
 

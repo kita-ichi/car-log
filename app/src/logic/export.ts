@@ -22,6 +22,8 @@ import type {
 } from '../types/models'
 import { base64ToBytes, bytesToBase64 } from './base64'
 import { maintenanceLabel } from './labels'
+import { maintenanceDisplayRank } from './maintenanceGroup'
+import { recordTarget } from './reminder'
 
 // ---------------------------------------------------------------------------
 // JSON バックアップ
@@ -50,8 +52,14 @@ export const BACKUP_FORMAT = 'car-maintenance-app-backup' as const
  *      分類なしのその他(従来どおり `typeLabel` で表示)。
  *      ※インポート(F-15)は `settings.reminderSeededVehicleIds` も必ず復元すること —
  *      復元しないと再シードが走り、ユーザーが削除した既定ルールが復活する
+ * - 5: メンテ記録の同時実施(F-23)に対応(2026-12-11)。メンテ記録に任意の
+ *      `groupId`(同じ作業でまとめて記録したレコードの共有ID)が載る。**追加のみ**。
+ *      **旧バージョン(1〜4)のファイルもそのまま読める**: `groupId` が無い記録 =
+ *      単独記録(従来とまったく同じ扱い)。
+ *      ※インポート(F-15)は `groupId` を**そのまま復元する**こと — 落とすと
+ *      1回の作業が項目ごとにバラバラの記録になり、費用も先頭1件にしか残らない
  */
-export const BACKUP_SCHEMA_VERSION = 4
+export const BACKUP_SCHEMA_VERSION = 5
 
 /**
  * バックアップに入れる写真1枚(F-22)。
@@ -81,6 +89,9 @@ export interface BackupData {
   /**
    * 全車両のメンテ記録。ユーザー追加項目の記録は `customItemId`(項目のID)を持ち、
    * `maintenanceItems` の項目と対応する。
+   *
+   * 同時実施(F-23)の記録は共有の `groupId` を持つ(**項目ごとに1レコード**で、
+   * 費用は同じ `groupId` の**先頭1件だけ**が持つ)。`groupId` が無い記録は単独記録。
    */
   maintenanceRecords: MaintenanceRecord[]
   /**
@@ -275,33 +286,67 @@ export function buildFuelCsv(vehicles: readonly Vehicle[], records: readonly Fue
 // メンテナンス記録 CSV
 // ---------------------------------------------------------------------------
 
-/** メンテ記録CSVのヘッダ */
+/**
+ * メンテ記録CSVのヘッダ。
+ *
+ * **行は項目ごとに1行**(同時実施でもまとめない)。表計算で種別ごとに
+ * フィルタ・集計できる形を保つためで、同じ作業の行は `同時実施ID` で結びつく。
+ *
+ * **費用の列の意味**: 同時実施(1回の作業で複数項目)の費用は**作業全体で1つ**
+ * なので、同じ `同時実施ID` の行のうち**先頭の1行だけ**が金額を持ち、残りは空欄。
+ * そのため**費用の列をそのまま合計しても二重計上にならない**(F-23 / 申し送り#4)。
+ * 列名の「作業ごとに1行」がこの意味を表している。
+ */
 export const MAINTENANCE_CSV_HEADER = [
   '日付',
   '車両名',
   '種別',
   'ODO(km)',
-  '費用(円)',
+  '費用(円・作業ごとに1行)',
   '店舗',
   'メモ',
+  /** 同じ作業でまとめて記録した行に共通のID(`MaintenanceRecord.groupId`)。単独記録は空欄 */
+  '同時実施ID',
+  /** その作業に含まれる項目数。単独記録は空欄(= まとめ記録でないことが分かる) */
+  '同時実施の項目数',
 ] as const
 
 /**
  * メンテナンス記録CSVを生成する(BOM付きUTF-8・CRLF)。
- * 並び: 車両ごと(vehicles の並び順)に時系列昇順。
- * 種別は日本語ラベル(「その他」は自由記述名を優先)。費用不明(null)は空欄、0円は 0。
+ *
+ * - 並び: 車両ごと(vehicles の並び順)に時系列昇順。**同じ作業の行は隣に並び**、
+ *   作業の中は表示順(= 費用を持つ行が先頭)になる
+ * - 種別は日本語ラベル(「その他」は自由記述名を優先)。費用不明(null)は空欄、0円は 0
+ * - 同時実施の行は `同時実施ID` / `同時実施の項目数` で結びつく(費用は先頭1行だけ)
+ *
+ * @param items ユーザー追加項目(§5.3b)。作業内の並びを表示順にするためだけに使う
+ *   (省略可。省略時は追加項目同士の並びが登録順になる)
  */
 export function buildMaintenanceCsv(
   vehicles: readonly Vehicle[],
   records: readonly MaintenanceRecord[],
+  items: readonly { id: string }[] = [],
 ): string {
   const nameOf = vehicleNameResolver(vehicles)
   const sorted = sortByVehicleThenDate(
     vehicles,
     records,
     (a, b) =>
-      a.date.localeCompare(b.date) || a.odo - b.odo || a.createdAt.localeCompare(b.createdAt),
+      a.date.localeCompare(b.date) ||
+      a.odo - b.odo ||
+      // 同じ作業(同時実施)の行は隣に並べ、作業の中は表示順にする
+      // = 費用を持つ先頭レコードが必ずその作業の1行目に来る
+      (a.groupId && a.groupId === b.groupId
+        ? maintenanceDisplayRank(recordTarget(a), items) -
+          maintenanceDisplayRank(recordTarget(b), items)
+        : (a.groupId ?? '').localeCompare(b.groupId ?? '')) ||
+      a.createdAt.localeCompare(b.createdAt),
   )
+  /** 同時実施IDごとの項目数(= その作業のレコード数) */
+  const groupSizes = new Map<string, number>()
+  for (const r of records) {
+    if (r.groupId) groupSizes.set(r.groupId, (groupSizes.get(r.groupId) ?? 0) + 1)
+  }
   const rows: CsvValue[][] = [[...MAINTENANCE_CSV_HEADER]]
   for (const r of sorted) {
     rows.push([
@@ -312,6 +357,8 @@ export function buildMaintenanceCsv(
       r.cost,
       r.shopName ?? '',
       r.memo ?? '',
+      r.groupId ?? '',
+      r.groupId ? (groupSizes.get(r.groupId) ?? '') : '',
     ])
   }
   return toCsv(rows)

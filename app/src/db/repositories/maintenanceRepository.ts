@@ -66,6 +66,13 @@ export type MaintenanceRecordUpdate = Partial<
 /** null 指定で「キー削除」扱いにする任意項目 */
 const CLEARABLE_KEYS = ['customItemId', 'typeLabel', 'shopName', 'memo', 'groupId'] as const
 
+/**
+ * 作業(グループ)の保存で null → 「キー削除」にする任意項目。
+ * 項目(`customItemId`)はレコードごとに固定で、作業の編集では付け替えない
+ * (項目の変更 = レコードの増減)ため含めない。
+ */
+const WORK_CLEARABLE_KEYS = ['typeLabel', 'shopName', 'memo', 'groupId'] as const
+
 // ---------------------------------------------------------------------------
 // 同時実施(グループ記録・F-23)の入出力
 // ---------------------------------------------------------------------------
@@ -638,7 +645,7 @@ export function createMaintenanceRepository(database: AppDatabase) {
                 typeLabel: resolved === null ? undefined : labelOf.get(keyOf(record)),
                 updatedAt: now,
               },
-              CLEARABLE_KEYS,
+              WORK_CLEARABLE_KEYS,
             ) as Partial<MaintenanceRecord>
             await database.maintenanceRecords.update(record.id, changes)
           }

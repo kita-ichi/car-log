@@ -72,7 +72,7 @@ describe('exportService.exportBackupJson', () => {
     expect(payload.mimeType).toBe('application/json')
 
     const parsed = JSON.parse(payload.content) as BackupFile
-    expect(parsed.schemaVersion).toBe(4) // 4 = リマインダー(F-12)に対応
+    expect(parsed.schemaVersion).toBe(5) // 5 = メンテ記録の同時実施(F-23)に対応
     expect(parsed.exportedAt).toBe('2026-07-04T12:00:00.000Z')
 
     // 車両: アーカイブ済みも含めて2台、DBの実体と完全一致
@@ -307,5 +307,80 @@ describe('exportService.exportFuelCsv / exportMaintenanceCsv', () => {
     expect(lines).toHaveLength(2) // ヘッダ + メンテ1件
     expect(lines[1]).toContain('MT-07')
     expect(lines[1]).toContain('オイル交換')
+  })
+})
+
+describe('エクスポート: メンテ記録の同時実施(F-23)', () => {
+  /** 車両1台 + 追加項目1件 + 3項目をまとめた作業1件 + 単独記録1件 */
+  async function seedGroup(s: ReturnType<typeof setup>) {
+    const note = await s.vehicles.create({ name: 'ノート', initialOdo: 40000 })
+    const belt = await s.maintenanceItems.create({ vehicleId: note.id, name: 'ドライブベルト' })
+    const group = await s.maintenance.createGroup({
+      vehicleId: note.id,
+      targets: [
+        { type: 'oil_filter' },
+        { type: 'other', customItemId: belt.id },
+        { type: 'oil_change' },
+      ],
+      date: '2026-12-06',
+      odo: 43200,
+      cost: 12800,
+      shopName: 'レッドバロン',
+    })
+    await s.maintenance.create({
+      vehicleId: note.id,
+      type: 'wiper',
+      date: '2026-10-01',
+      odo: 41000,
+      cost: 1800,
+    })
+    return { note, belt, group }
+  }
+
+  it('JSON: 同じ作業のレコードが同じ groupId で復元できる(費用は先頭1件だけ)', async () => {
+    const s = setup()
+    const { group } = await seedGroup(s)
+
+    const payload = await s.exporter.exportBackupJson(new Date('2026-12-11T12:00:00.000Z'))
+    const parsed = JSON.parse(payload.content) as BackupFile
+    expect(parsed.schemaVersion).toBe(5)
+
+    const members = parsed.data.maintenanceRecords.filter((r) => r.groupId === group[0].groupId)
+    expect(members).toHaveLength(3)
+    expect(members.filter((r) => r.cost !== null)).toHaveLength(1)
+    // 単独記録には groupId が無い
+    const single = parsed.data.maintenanceRecords.find((r) => r.type === 'wiper')!
+    expect(single.groupId).toBeUndefined()
+    // 全メンテ記録の費用を素朴に合計しても二重計上にならない
+    const total = parsed.data.maintenanceRecords.reduce((sum, r) => sum + (r.cost ?? 0), 0)
+    expect(total).toBe(14600)
+  })
+
+  it('CSV: 項目ごとに1行で、同時実施ID・項目数が入る(費用は作業の先頭行だけ)', async () => {
+    const s = setup()
+    const { group } = await seedGroup(s)
+
+    const payload = await s.exporter.exportMaintenanceCsv(new Date('2026-12-11T12:00:00.000Z'))
+    const lines = payload.content.slice(CSV_BOM.length).split('\r\n')
+    expect(lines).toHaveLength(5) // ヘッダ + 3項目 + 単独1件
+
+    const groupId = group[0].groupId!
+    const groupRows = lines.filter((line) => line.includes(groupId))
+    expect(groupRows).toHaveLength(3)
+    // 作業の中は表示順(オイル交換 → オイルフィルタ → ドライブベルト)
+    expect(groupRows.map((line) => line.split(',')[2])).toEqual([
+      'オイル交換',
+      'オイルフィルタ',
+      'ドライブベルト',
+    ])
+    expect(groupRows.map((line) => line.split(',')[4])).toEqual(['12800', '', ''])
+    expect(groupRows.every((line) => line.endsWith(`,${groupId},3`))).toBe(true)
+
+    // 費用列の合計 = 作業の合計 + 単独記録
+    const total = lines
+      .slice(1)
+      .map((line) => Number(line.split(',')[4] || 0))
+      .reduce((sum, cost) => sum + cost, 0)
+    expect(total).toBe(14600)
   })
 })

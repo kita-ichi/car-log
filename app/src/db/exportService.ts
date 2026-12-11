@@ -142,15 +142,19 @@ export function createExportService(deps: ExportServiceDeps) {
       }
     },
 
-    /** メンテナンス記録CSV(全車両・BOM付きUTF-8)を生成する */
+    /**
+     * メンテナンス記録CSV(全車両・BOM付きUTF-8)を生成する。
+     * 項目マスタも渡して、同時実施(F-23)の行を作業ごとに表示順で並べる。
+     */
     async exportMaintenanceCsv(now: Date = new Date()): Promise<ExportPayload> {
-      const [vehicles, maintenanceRecords] = await Promise.all([
+      const [vehicles, maintenanceRecords, maintenanceItems] = await Promise.all([
         deps.vehicles.listAll(),
         deps.maintenance.listAll(),
+        deps.maintenanceItems.listAll(),
       ])
       return {
         filename: maintenanceCsvFileName(localDateString(now)),
-        content: buildMaintenanceCsv(vehicles, maintenanceRecords),
+        content: buildMaintenanceCsv(vehicles, maintenanceRecords, maintenanceItems),
         mimeType: 'text/csv',
       }
     },
