@@ -304,6 +304,71 @@ describe('validateMaintenanceRecord(メンテ入力・S-05)', () => {
   })
 })
 
+describe('validateMaintenanceRecord(種別の複数選択・F-23)', () => {
+  const base = { date: '2026-12-06', odo: 43200 }
+
+  it('1件以上選んでいれば保存可(件数の上限は設けない)', () => {
+    expect(
+      validateMaintenanceRecord({ ...base, targetKeys: ['builtin:oil_change'] }).canSave,
+    ).toBe(true)
+    expect(
+      validateMaintenanceRecord({
+        ...base,
+        targetKeys: [
+          'builtin:oil_change',
+          'builtin:oil_filter',
+          'custom:item-1',
+          'custom:item-2',
+          'builtin:other',
+        ],
+      }).canSave,
+    ).toBe(true)
+  })
+
+  it('0件はエラー(メッセージは単一選択時代のまま)', () => {
+    const result = validateMaintenanceRecord({ ...base, targetKeys: [] })
+    expect(codes(result)).toContain('maintenance_type_required')
+    expect(result.errors[0].message).toBe('種別を選択してください')
+    expect(result.canSave).toBe(false)
+  })
+
+  it('同じ項目を二重に含む選択はエラー(1レコード=1項目を保つ)', () => {
+    const result = validateMaintenanceRecord({
+      ...base,
+      targetKeys: ['builtin:oil_change', 'custom:item-1', 'builtin:oil_change'],
+    })
+    expect(codes(result)).toContain('maintenance_type_duplicated')
+    expect(result.canSave).toBe(false)
+  })
+
+  it('targetKeys を渡したときは type を見ない(複数選択が正)', () => {
+    // type が空でもチップが選ばれていれば保存できる
+    expect(
+      validateMaintenanceRecord({ ...base, type: null, targetKeys: ['builtin:oil_change'] }).canSave,
+    ).toBe(true)
+    // 逆に type があってもチップが0件なら保存できない
+    expect(
+      validateMaintenanceRecord({ ...base, type: 'oil_change', targetKeys: [] }).canSave,
+    ).toBe(false)
+  })
+
+  it('targetKeys 未指定なら従来どおり type を見る(既存の呼び出しはそのまま)', () => {
+    expect(validateMaintenanceRecord({ ...base, type: 'oil_change' }).canSave).toBe(true)
+    expect(validateMaintenanceRecord({ ...base, type: null }).canSave).toBe(false)
+  })
+
+  it('複数選択でもODO必須・費用0円可・ODO逆行警告は従来どおり', () => {
+    const keys = ['builtin:oil_change', 'builtin:oil_filter']
+    expect(
+      codes(validateMaintenanceRecord({ ...base, odo: null, targetKeys: keys })),
+    ).toContain('odo_required')
+    expect(validateMaintenanceRecord({ ...base, cost: 0, targetKeys: keys }).canSave).toBe(true)
+    const warned = validateMaintenanceRecord({ ...base, targetKeys: keys }, { previousOdo: 44000 })
+    expect(codes(warned)).toContain('odo_reversal')
+    expect(warned.canSave).toBe(true)
+  })
+})
+
 describe('validateMaintenanceItem(メンテ項目 S-10a)', () => {
   it('項目名があれば保存できる(前後の空白は無視する)', () => {
     expect(validateMaintenanceItem({ name: 'ベルト交換' }).canSave).toBe(true)

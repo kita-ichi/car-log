@@ -8,6 +8,7 @@
  *               欄下に警告チップを表示するが「保存はブロックしない」
  */
 import { previewFuelEconomy, type FuelRecordForCalc } from './fuelEconomy'
+import { duplicatedTargetKeys } from './maintenanceGroup'
 
 export type ValidationLevel = 'error' | 'warning'
 
@@ -17,6 +18,8 @@ export type ValidationCode =
   | 'fuel_amount_required'
   | 'date_required'
   | 'maintenance_type_required'
+  /** 同じ項目を2つ選んだ(F-23 同時実施。1レコード = 1項目を保てない) */
+  | 'maintenance_type_duplicated'
   | 'name_required'
   | 'invalid_number'
   | 'name_too_long'
@@ -266,7 +269,19 @@ export function validateVehicle(input: VehicleFormInput): ValidationResult {
 
 /** メンテナンス記録入力(入力途中の値) */
 export interface MaintenanceFormInput {
+  /**
+   * 単独の種別(従来の単一選択)。`targetKeys` を渡す場合は見ない。
+   * 複数選択(F-23)の画面では `targetKeys` を使うこと
+   */
   type?: string | null
+  /**
+   * 選択中の項目キー(**複数選択**・`logic/reminder.ts` の `maintenanceTargetKey()` の形)。
+   * S-05 は同時に実施した整備をまとめて記録するため、**1件以上が必須**(F-23)。
+   *
+   * - 渡した場合は `type` より優先する(件数0 → エラー / 重複 → エラー)
+   * - undefined(キー省略)なら従来どおり `type` を見る(既存の呼び出しはそのまま動く)
+   */
+  targetKeys?: readonly string[] | null
   date?: string | null
   odo?: number | null
   cost?: number | null
@@ -282,6 +297,11 @@ export interface MaintenanceValidationContext {
 /**
  * メンテナンス記録入力のバリデーション(S-05)。
  * 種別・ODO・日付が必須。費用は任意(0円可)。ODO警告は給油入力と同様(保存可)。
+ *
+ * **種別は複数選択**(F-23 同時実施): `targetKeys` を渡すと
+ * 「**1件以上**」+「同じ項目を二重に含まない」を判定する。メッセージは
+ * 単一選択時代の「種別を選択してください」のまま — 見出し行の
+ * 「複数選択できます / 選択中◯件」で条件が自明なため(設計書 S-05)。
  */
 export function validateMaintenanceRecord(
   input: MaintenanceFormInput,
@@ -289,13 +309,27 @@ export function validateMaintenanceRecord(
 ): ValidationResult {
   const issues: ValidationIssue[] = []
 
-  if (!input.type) {
+  // 複数選択(targetKeys)を渡した場合はそちらが正。未指定なら従来の type を見る
+  const selected = input.targetKeys ?? null
+  if (selected === null ? !input.type : selected.length === 0) {
     issues.push({
       level: 'error',
       code: 'maintenance_type_required',
       field: 'type',
       message: '種別を選択してください',
     })
+  }
+  if (selected !== null) {
+    // 1レコード = 1項目を保てないとグループの編集が成立しない(申し送り#17)
+    const duplicated = duplicatedTargetKeys(selected)
+    if (duplicated.length > 0) {
+      issues.push({
+        level: 'error',
+        code: 'maintenance_type_duplicated',
+        field: 'type',
+        message: '同じ項目を2つ選ぶことはできません',
+      })
+    }
   }
   if (!input.date) {
     issues.push({
