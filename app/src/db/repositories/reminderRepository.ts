@@ -8,7 +8,7 @@
  *   `logic/reminder.ts` の純粋関数で都度計算する
  */
 import { db, type AppDatabase } from '../database'
-import type { MaintenanceType, ReminderRule } from '../../types/models'
+import type { MaintenanceItem, MaintenanceType, ReminderRule } from '../../types/models'
 import {
   DEFAULT_REMINDER_RULES,
   estimateCurrentOdo,
@@ -25,10 +25,15 @@ import {
   isMaintenanceTypeAvailable,
   visibleReminderRules,
 } from '../../logic/maintenanceTypeAvailability'
+import { defaultItemPresetsFor } from '../../logic/reminderPresets'
 import { assertNumber, newId, nowIso, stripAbsent, toUpdatePatch } from './helpers'
 import { createFuelRecordRepository } from './fuelRecordRepository'
 import { createMaintenanceRepository } from './maintenanceRepository'
-import { KEY_REMINDER_SEEDED_VEHICLE_IDS } from './settingsRepository'
+import {
+  KEY_ITEM_SEEDED_VEHICLE_IDS,
+  KEY_REMINDER_SEEDED_VEHICLE_IDS,
+  readVehicleIdList,
+} from './settingsRepository'
 
 /** ルールの新規作成入力 */
 export interface ReminderRuleInput {
@@ -75,6 +80,23 @@ export interface VehicleReminderStatus {
   judgements: ReminderJudgement[]
   /** ステータス別の件数 */
   summary: ReminderSummary
+}
+
+/**
+ * 車両タイプごとの既定項目のシード結果(F-12b)。
+ * `items` と `itemRules` は**同じ並びで1:1**(項目1件につきルール1件)。
+ */
+export interface DefaultItemSeedResult {
+  /** 新しく作られたメンテ項目(§5.3b) */
+  items: MaintenanceItem[]
+  /** その項目に付けたリマインダールール */
+  itemRules: ReminderRule[]
+}
+
+/** `ensureDefaults()` の結果(既定ルール + 既定項目) */
+export interface DefaultSeedResult extends DefaultItemSeedResult {
+  /** 新しく作られた既定の種別ルール(§6.2 の既定値表) */
+  rules: ReminderRule[]
 }
 
 /** 一覧の並び: 既定9種の定義順 → ユーザー追加項目(作成順) */
@@ -320,9 +342,7 @@ export function createReminderRepository(database: AppDatabase) {
           if (!vehicle) throw new Error(`車両が見つかりません: ${vehicleId}`)
 
           const entry = await database.settings.get(KEY_REMINDER_SEEDED_VEHICLE_IDS)
-          const seeded = Array.isArray(entry?.value)
-            ? entry.value.filter((id): id is string => typeof id === 'string')
-            : []
+          const seeded = readVehicleIdList(entry?.value)
           if (seeded.includes(vehicleId)) return []
 
           const existing = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
@@ -367,6 +387,137 @@ export function createReminderRepository(database: AppDatabase) {
       for (const vehicle of vehicles) {
         const created = await repository.ensureDefaultRules(vehicle.id)
         if (created.length > 0) result.set(vehicle.id, created.length)
+      }
+      return result
+    },
+
+    /**
+     * 車両タイプごとの**既定メンテ項目**(§6.2b / F-12b)を**一度だけ**作る。
+     *
+     * バイクには「フロントタイヤ」「ドライブベルト」のように**必ず替える部品**があり、
+     * S-10a の候補チップのままでは手で追加するまでどこにも現れない。そこで
+     * `logic/reminderPresets.ts` の `DEFAULT_ITEM_NAMES` に挙げた項目を
+     * **メンテ項目(§5.3b)+ ルール(§5.4)の組**として作り、追加操作なしで
+     * リマインダー設定(S-10)にも S-05 の種別チップにも並ぶ状態にする。
+     *
+     * 守っている約束(既定ルールのシードと同じ):
+     * - **印で判定する**(`AppSettings.itemSeededVehicleIds`)。項目・ルールの有無では
+     *   判定しない — **ユーザーが削除した既定項目が起動のたびに復活する**ため
+     * - **同名の項目がすでにあるものは作らない**(ユーザーが手で追加済みのケース。
+     *   項目名は車両内で一意)。アーカイブ済みの項目も同名として扱う。
+     *   その場合**ルールも作らない** — 既存の項目にルールを足すのは、ユーザーが
+     *   消したリマインダーを復活させるのと同じになるため
+     * - 間隔は候補チップと同じ推奨値(`defaultItemPresetsFor()`)。ユーザーは
+     *   S-10a で変更・オフ・削除でき、削除したものは復活しない
+     *
+     * **既定項目が無い車両タイプ(車)には印を付けない**: 作る物が無いので印の意味が
+     * なく、付けてしまうと**後からバイクに変えたときに何も入らない**。車のまま
+     * 何度呼んでも 0件を返すだけ(書き込みもしない)。
+     *
+     * @returns 新しく作られた項目とそのルール(シード済み・全部同名ありなら空配列)
+     */
+    async ensureDefaultItems(vehicleId: string): Promise<DefaultItemSeedResult> {
+      const empty: DefaultItemSeedResult = { items: [], itemRules: [] }
+      const now = nowIso()
+      return database.transaction(
+        'rw',
+        database.maintenanceItems,
+        database.reminderRules,
+        database.settings,
+        database.vehicles,
+        async () => {
+          const vehicle = await database.vehicles.get(vehicleId)
+          if (!vehicle) throw new Error(`車両が見つかりません: ${vehicleId}`)
+
+          const presets = defaultItemPresetsFor(vehicle.vehicleType)
+          // 既定項目を持たない車両タイプ(車)は印を付けずに抜ける(上のコメント参照)
+          if (presets.length === 0) return empty
+
+          const entry = await database.settings.get(KEY_ITEM_SEEDED_VEHICLE_IDS)
+          const seeded = readVehicleIdList(entry?.value)
+          if (seeded.includes(vehicleId)) return empty
+
+          const existing = await database.maintenanceItems
+            .where('vehicleId')
+            .equals(vehicleId)
+            .toArray()
+          // 同名の項目(アーカイブ済みを含む)がある候補は作らない
+          const taken = new Set(existing.map((item) => item.name))
+          // 既存の項目の後ろに並べる(maintenanceItemRepository.nextSortOrder と同じ計算)
+          const baseOrder = existing.reduce((max, item) => Math.max(max, item.sortOrder + 1), 0)
+
+          const result: DefaultItemSeedResult = { items: [], itemRules: [] }
+          for (const preset of presets.filter((p) => !taken.has(p.name))) {
+            const item: MaintenanceItem = {
+              id: newId(),
+              createdAt: now,
+              updatedAt: now,
+              vehicleId,
+              name: preset.name,
+              sortOrder: baseOrder + result.items.length,
+              isArchived: false,
+            }
+            result.items.push(item)
+            result.itemRules.push({
+              id: newId(),
+              createdAt: now,
+              updatedAt: now,
+              vehicleId,
+              // ユーザー追加項目のルールは 'other' + customItemId(§5.4)
+              maintenanceType: 'other',
+              customItemId: item.id,
+              isEnabled: true,
+              ...stripAbsent({
+                intervalKm: preset.intervalKm,
+                intervalMonths: preset.intervalMonths,
+              }),
+            })
+          }
+
+          if (result.items.length > 0) {
+            await database.maintenanceItems.bulkAdd(result.items)
+            await database.reminderRules.bulkAdd(result.itemRules)
+          }
+          // 印は項目を作らなかった場合も必ず付ける(次回以降シードを試みない)
+          await database.settings.put({
+            key: KEY_ITEM_SEEDED_VEHICLE_IDS,
+            value: [...seeded, vehicleId],
+          })
+          return result
+        },
+      )
+    },
+
+    /**
+     * 車両の既定値を**まとめて**セットする(**UI からはこれを呼ぶ**):
+     * 既定の種別ルール(§6.2)+ 車両タイプごとの既定項目(§6.2b)。
+     *
+     * 2つのシードは**別々の印**で管理する(世代が違う。`AppSettings` の
+     * `reminderSeededVehicleIds` / `itemSeededVehicleIds` 参照)。そのため
+     * 「既定ルールはシード済みだが既定項目は未シード」という既存の車両にも、
+     * 既定項目だけが後から入る。
+     */
+    async ensureDefaults(vehicleId: string): Promise<DefaultSeedResult> {
+      const rules = await repository.ensureDefaultRules(vehicleId)
+      const items = await repository.ensureDefaultItems(vehicleId)
+      return { rules, ...items }
+    },
+
+    /**
+     * まだシードしていない**全車両**(アーカイブ済みを含む)に既定ルールと既定項目を
+     * セットする。**アプリ起動時に1回呼ぶ**想定 —
+     * すでに登録済みの車両にも**遡って一度だけ**シードするための入口。
+     *
+     * @returns 車両IDごとに作られた件数(1件も作らなかった車両は含まない)
+     */
+    async ensureDefaultsForAllVehicles(): Promise<Map<string, { rules: number; items: number }>> {
+      const vehicles = await database.vehicles.toArray()
+      const result = new Map<string, { rules: number; items: number }>()
+      for (const vehicle of vehicles) {
+        const created = await repository.ensureDefaults(vehicle.id)
+        if (created.rules.length > 0 || created.items.length > 0) {
+          result.set(vehicle.id, { rules: created.rules.length, items: created.items.length })
+        }
       }
       return result
     },

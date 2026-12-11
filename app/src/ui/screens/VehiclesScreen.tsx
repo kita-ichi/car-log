@@ -200,18 +200,19 @@ export function VehiclesScreen({ openFormOnMount }: { openFormOnMount?: boolean 
       }
       const wasOnboarding = isOnboarding
       let saved: Vehicle
-      if (editing === 'new') {
-        saved = await vehicleRepository.create(payload)
-        // 既定リマインダー(§6.2 の7項目)をこの車両にセットする(F-12 §5.3c (2))。
-        // 登録直後に S-10 を開いても既定の項目が並んでいるようにここで呼ぶ。
-        // 失敗しても車両の登録は成立させる(起動時の補完シードが後から入れる)
-        try {
-          await reminderRepository.ensureDefaultRules(saved.id)
-        } catch (err) {
-          console.error('リマインダー既定ルールのセットに失敗:', err)
-        }
-      } else {
-        saved = await vehicleRepository.update(editing.id, payload)
+      saved =
+        editing === 'new'
+          ? await vehicleRepository.create(payload)
+          : await vehicleRepository.update(editing.id, payload)
+      // 既定リマインダー(§6.2)と車両タイプごとの既定項目(§6.2b)をセットする
+      // (F-12 §5.3c (2) / F-12b)。登録直後に S-10 を開いても項目が並んでいるように
+      // ここで呼ぶ。**編集後も呼ぶ**のは、車→バイクに車両タイプを変えたときに
+      // バイクの既定項目をその場で入れるため(印があるので二重にはならない)。
+      // 失敗しても車両の保存は成立させる(起動時の補完シードが後から入れる)
+      try {
+        await reminderRepository.ensureDefaults(saved.id)
+      } catch (err) {
+        console.error('リマインダー既定値のセットに失敗:', err)
       }
       await refreshVehicles()
       setEditing(null)

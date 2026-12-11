@@ -158,8 +158,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [])
 
-  // 既定ルールの補完シード(F-12 §5.3c (1)): **F-12 実装前に登録済みの車両にも遡って**
-  // 一度だけ既定ルールを入れる。何度呼んでも二重にならない(印で管理)。
+  // 既定値の補完シード(F-12 §5.3c (1) / F-12b §6.2b): **実装前に登録済みの車両にも
+  // 遡って**一度だけ既定ルールと既定項目を入れる。何度呼んでも二重にならない(印で管理)。
+  // ルールと項目は**別々の印**なので、既定ルールだけシード済みの古い車両にも
+  // 既定項目(バイクのタイヤ前後・駆動系など)が後から入る。
   // 起動(ready)を待たせないために初期ロードの後に流し、失敗しても画面は壊さない。
   useEffect(() => {
     if (!ready && !initError) return
@@ -168,10 +170,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return
     }
     void reminderRepository
-      .ensureDefaultRulesForAllVehicles()
+      .ensureDefaultsForAllVehicles()
       .catch((err) => {
         // シードできなくても既存のルールでの判定は動く(白画面にしない)
-        console.error('リマインダー既定ルールの補完に失敗:', err)
+        console.error('リマインダー既定値の補完に失敗:', err)
       })
       .finally(() => seedRef.current?.resolve())
   }, [ready, initError])

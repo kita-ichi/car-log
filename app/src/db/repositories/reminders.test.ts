@@ -14,6 +14,7 @@ import { createMaintenanceRepository } from './maintenanceRepository'
 import { createMaintenanceItemRepository } from './maintenanceItemRepository'
 import { createReminderRepository } from './reminderRepository'
 import { createSettingsRepository } from './settingsRepository'
+import { DEFAULT_ITEM_NAMES, itemPresetsFor } from '../../logic/reminderPresets'
 
 /** テストごとに独立したDBとリポジトリ一式を作る */
 function setup() {
@@ -718,6 +719,123 @@ describe('reminderRepository(既定ルールのシード)', () => {
   it('存在しない車両にはシードしない', async () => {
     const { reminders } = setup()
     await expect(reminders.ensureDefaultRules('missing')).rejects.toThrow('車両が見つかりません')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 車両タイプごとの既定項目のシード(§6.2b / F-12b)
+// ---------------------------------------------------------------------------
+
+describe('reminderRepository(既定メンテ項目のシード)', () => {
+  const bikeDefaults = DEFAULT_ITEM_NAMES.motorcycle
+
+  it('バイクには既定項目が並び、ルールも付く(間隔は候補チップと同じ)', async () => {
+    const { vehicles, reminders, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+
+    const created = await reminders.ensureDefaultItems(bike.id)
+    expect(created.items.map((i) => i.name)).toEqual([...bikeDefaults])
+    // 項目1件につきルール1件(1:1・同じ並び)
+    expect(created.itemRules).toHaveLength(created.items.length)
+    created.itemRules.forEach((rule, i) => {
+      expect(rule.maintenanceType).toBe('other')
+      expect(rule.customItemId).toBe(created.items[i].id)
+      expect(rule.isEnabled).toBe(true)
+    })
+    // 間隔は候補チップの値をそのまま使う(値の二重管理をしない)
+    const presets = itemPresetsFor('motorcycle')
+    for (const rule of created.itemRules) {
+      const item = created.items.find((i) => i.id === rule.customItemId)!
+      const preset = presets.find((p) => p.name === item.name)!
+      expect(rule.intervalKm).toBe(preset.intervalKm)
+      expect(rule.intervalMonths).toBe(preset.intervalMonths)
+    }
+    // 画面から見える状態になっている
+    expect((await maintenanceItems.listByVehicle(bike.id)).map((i) => i.name)).toEqual([
+      ...bikeDefaults,
+    ])
+  })
+
+  it('車には既定項目を作らず、印も付けない(後でバイクに変えたら入る)', async () => {
+    const { vehicles, reminders, settings, maintenanceItems } = setup()
+    const car = await vehicles.create({ name: 'ノート' })
+
+    expect((await reminders.ensureDefaultItems(car.id)).items).toEqual([])
+    // 印を付けてしまうと車両タイプを変えたときに何も入らなくなる
+    expect(await settings.getItemSeededVehicleIds()).toEqual([])
+
+    await vehicles.update(car.id, { vehicleType: 'motorcycle' })
+    expect((await reminders.ensureDefaultItems(car.id)).items).toHaveLength(bikeDefaults.length)
+    expect(await maintenanceItems.listByVehicle(car.id)).toHaveLength(bikeDefaults.length)
+  })
+
+  it('2回呼んでも二重にシードしない', async () => {
+    const { vehicles, reminders, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+
+    await reminders.ensureDefaultItems(bike.id)
+    expect((await reminders.ensureDefaultItems(bike.id)).items).toEqual([])
+    expect(await maintenanceItems.listByVehicle(bike.id)).toHaveLength(bikeDefaults.length)
+  })
+
+  it('ユーザーが削除した既定項目はシードで復活しない', async () => {
+    const { vehicles, reminders, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+    const created = await reminders.ensureDefaultItems(bike.id)
+
+    // 記録が無いので完全に消える(アーカイブではない)
+    await maintenanceItems.discard(created.items[0].id)
+    expect((await reminders.ensureDefaultItems(bike.id)).items).toEqual([])
+    expect(await maintenanceItems.listByVehicle(bike.id)).toHaveLength(bikeDefaults.length - 1)
+  })
+
+  it('同名の項目をすでに持っていたら作らない(ルールも足さない)', async () => {
+    const { vehicles, reminders, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+    // ユーザーが手で追加済み(リマインダーは付けていない)
+    await maintenanceItems.create({ vehicleId: bike.id, name: 'ドライブベルト' })
+
+    const created = await reminders.ensureDefaultItems(bike.id)
+    expect(created.items.map((i) => i.name)).not.toContain('ドライブベルト')
+    expect(created.items).toHaveLength(bikeDefaults.length - 1)
+    // 同名をスキップした項目にルールを足さない(消したリマインダーの復活と同じになる)
+    const ruleNames = (await reminders.listByVehicle(bike.id))
+      .filter((r) => r.customItemId)
+      .map((r) => created.items.find((i) => i.id === r.customItemId)?.name)
+    expect(ruleNames).not.toContain('ドライブベルト')
+    // 項目名は車両内で一意のまま(二重に増えていない)
+    const names = (await maintenanceItems.listByVehicle(bike.id)).map((i) => i.name)
+    expect(names.filter((n) => n === 'ドライブベルト')).toHaveLength(1)
+  })
+
+  it('既定ルールだけシード済みの古い車両にも遡って既定項目が入る', async () => {
+    const { vehicles, reminders, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+    // F-12b 実装前の状態: 既定ルールはシード済み・既定項目は未シード
+    await reminders.ensureDefaultRules(bike.id)
+    expect(await maintenanceItems.listByVehicle(bike.id)).toEqual([])
+
+    const seeded = await reminders.ensureDefaultsForAllVehicles()
+    expect(seeded.get(bike.id)).toEqual({ rules: 0, items: bikeDefaults.length })
+    expect(await maintenanceItems.listByVehicle(bike.id)).toHaveLength(bikeDefaults.length)
+
+    // 次回起動相当では何もしない
+    expect(await reminders.ensureDefaultsForAllVehicles()).toEqual(new Map())
+  })
+
+  it('印を復元してあればシードが走らない(インポート後の復活防止)', async () => {
+    const { vehicles, reminders, settings, maintenanceItems } = setup()
+    const bike = await vehicles.create({ name: 'PCX', vehicleType: 'motorcycle' })
+    // インポート(F-15)がバックアップの印を書き戻した状態
+    await settings.setItemSeededVehicleIds([bike.id])
+
+    expect((await reminders.ensureDefaultItems(bike.id)).items).toEqual([])
+    expect(await maintenanceItems.listByVehicle(bike.id)).toEqual([])
+  })
+
+  it('存在しない車両にはシードしない', async () => {
+    const { reminders } = setup()
+    await expect(reminders.ensureDefaultItems('missing')).rejects.toThrow('車両が見つかりません')
   })
 })
 
