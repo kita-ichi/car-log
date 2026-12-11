@@ -58,8 +58,16 @@ export const BACKUP_FORMAT = 'car-maintenance-app-backup' as const
  *      単独記録(従来とまったく同じ扱い)。
  *      ※インポート(F-15)は `groupId` を**そのまま復元する**こと — 落とすと
  *      1回の作業が項目ごとにバラバラの記録になり、費用も先頭1件にしか残らない
+ * - 6: 車両タイプごとの既定メンテ項目(F-12b)に対応(2026-12-12)。
+ *      `settings.itemSeededVehicleIds`(既定**項目**のシード済みの印)が増えた。**追加のみ**。
+ *      **旧バージョン(1〜5)のファイルもそのまま読める**: キーが無い = 未シード
+ *      (空配列として読む)。
+ *      ※インポート(F-15)は `settings.itemSeededVehicleIds` も必ず復元すること —
+ *      復元しないと再シードが走り、**ユーザーが削除した既定項目が復活する**
+ *      (`reminderSeededVehicleIds` と**両方**を復元する。印は世代ごとに別で、
+ *      片方だけ復元してももう片方のシードが走ってしまう)
  */
-export const BACKUP_SCHEMA_VERSION = 5
+export const BACKUP_SCHEMA_VERSION = 6
 
 /**
  * バックアップに入れる写真1枚(F-22)。
@@ -105,8 +113,10 @@ export interface BackupData {
    */
   reminderRules: ReminderRule[]
   /**
-   * アプリ設定。`reminderSeededVehicleIds`(既定ルールのシード済みの印)を含むため、
-   * **インポート時はこれも復元する**(しないと削除した既定ルールが復活する)。
+   * アプリ設定。シード済みの印(`reminderSeededVehicleIds` = 既定ルール /
+   * `itemSeededVehicleIds` = 車両タイプごとの既定項目)を含むため、
+   * **インポート時はこれも復元する**(しないと削除した既定ルール・既定項目が復活する)。
+   * 印は**世代ごとに別のキー**なので、**両方**を復元すること。
    */
   settings: AppSettings
   /**

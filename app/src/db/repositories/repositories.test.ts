@@ -1004,6 +1004,7 @@ describe('settingsRepository', () => {
       selectedVehicleId: 'v1',
       lastBackupAt: null,
       reminderSeededVehicleIds: [],
+      itemSeededVehicleIds: [],
     })
 
     await settings.setSelectedVehicleId(null)

@@ -15,6 +15,21 @@ const KEY_LAST_BACKUP_AT = 'lastBackupAt'
  */
 export const KEY_REMINDER_SEEDED_VEHICLE_IDS = 'reminderSeededVehicleIds'
 
+/**
+ * 車両タイプごとの**既定メンテ項目**をシード済みの車両ID一覧を入れるキー(F-12b)。
+ * `reminderRepository.ensureDefaultItems()` が同一トランザクションで読み書きする。
+ *
+ * **既定ルールの印(上)と分ける理由**: シードの世代が違う。既定ルールの印は
+ * すでに全車両に付いているので、流用すると既存のバイクに既定項目が入らない。
+ */
+export const KEY_ITEM_SEEDED_VEHICLE_IDS = 'itemSeededVehicleIds'
+
+/** settings の値を車両IDの配列として読む(未設定・壊れた値は空配列 = 未シード) */
+export function readVehicleIdList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((id): id is string => typeof id === 'string')
+}
+
 export function createSettingsRepository(database: AppDatabase) {
   return {
     /** 選択中の車両ID。未設定なら null */
@@ -45,8 +60,7 @@ export function createSettingsRepository(database: AppDatabase) {
      */
     async getReminderSeededVehicleIds(): Promise<string[]> {
       const entry = await database.settings.get(KEY_REMINDER_SEEDED_VEHICLE_IDS)
-      if (!Array.isArray(entry?.value)) return []
-      return entry.value.filter((id): id is string => typeof id === 'string')
+      return readVehicleIdList(entry?.value)
     },
 
     /**
@@ -64,12 +78,37 @@ export function createSettingsRepository(database: AppDatabase) {
       })
     },
 
+    /**
+     * 車両タイプごとの既定メンテ項目(§6.2b)をシード済みの車両ID一覧(F-12b)。
+     * 未設定・壊れた値は空配列(= まだ1台もシードしていない)として読む。
+     */
+    async getItemSeededVehicleIds(): Promise<string[]> {
+      const entry = await database.settings.get(KEY_ITEM_SEEDED_VEHICLE_IDS)
+      return readVehicleIdList(entry?.value)
+    },
+
+    /**
+     * 既定項目をシード済みの車両ID一覧を保存する(F-12b)。
+     *
+     * **通常は呼ばない** — シードは `reminderRepository.ensureDefaultItems()` が
+     * この印と項目・ルールの追加を同一トランザクションで行う。直接使うのは
+     * インポート(F-15)でバックアップの値を復元するときだけ。
+     * この印を復元しないと再シードが走り、**ユーザーが削除した既定項目が復活する**。
+     */
+    async setItemSeededVehicleIds(vehicleIds: readonly string[]): Promise<void> {
+      await database.settings.put({
+        key: KEY_ITEM_SEEDED_VEHICLE_IDS,
+        value: [...new Set(vehicleIds)],
+      })
+    },
+
     /** アプリ設定一式(将来の設定追加時はここに集約する) */
     async getAppSettings(): Promise<AppSettings> {
       return {
         selectedVehicleId: await this.getSelectedVehicleId(),
         lastBackupAt: await this.getLastBackupAt(),
         reminderSeededVehicleIds: await this.getReminderSeededVehicleIds(),
+        itemSeededVehicleIds: await this.getItemSeededVehicleIds(),
       }
     },
   }

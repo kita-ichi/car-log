@@ -72,7 +72,7 @@ describe('exportService.exportBackupJson', () => {
     expect(payload.mimeType).toBe('application/json')
 
     const parsed = JSON.parse(payload.content) as BackupFile
-    expect(parsed.schemaVersion).toBe(5) // 5 = メンテ記録の同時実施(F-23)に対応
+    expect(parsed.schemaVersion).toBe(6) // 6 = 既定メンテ項目のシード印(F-12b)に対応
     expect(parsed.exportedAt).toBe('2026-07-04T12:00:00.000Z')
 
     // 車両: アーカイブ済みも含めて2台、DBの実体と完全一致
@@ -343,7 +343,7 @@ describe('エクスポート: メンテ記録の同時実施(F-23)', () => {
 
     const payload = await s.exporter.exportBackupJson(new Date('2026-12-11T12:00:00.000Z'))
     const parsed = JSON.parse(payload.content) as BackupFile
-    expect(parsed.schemaVersion).toBe(5)
+    expect(parsed.schemaVersion).toBe(6)
 
     const members = parsed.data.maintenanceRecords.filter((r) => r.groupId === group[0].groupId)
     expect(members).toHaveLength(3)

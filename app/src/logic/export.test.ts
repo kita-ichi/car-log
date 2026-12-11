@@ -206,6 +206,7 @@ const settings: AppSettings = {
   selectedVehicleId: 'v1',
   lastBackupAt: null,
   reminderSeededVehicleIds: ['v1', 'v2'],
+  itemSeededVehicleIds: ['v2'],
 }
 
 const fullData: BackupData = {
@@ -253,7 +254,12 @@ describe('JSONバックアップ', () => {
       maintenanceRecords: [],
       maintenanceItems: [],
       reminderRules: [],
-      settings: { selectedVehicleId: null, lastBackupAt: null, reminderSeededVehicleIds: [] },
+      settings: {
+        selectedVehicleId: null,
+        lastBackupAt: null,
+        reminderSeededVehicleIds: [],
+        itemSeededVehicleIds: [],
+      },
     }
     const parsed = JSON.parse(serializeBackup(buildBackup(empty, '2026-07-04T12:00:00.000Z')))
     expect(parsed.data.vehicles).toEqual([])
@@ -289,8 +295,8 @@ describe('JSONバックアップ', () => {
     expect(parsed.data.vehicles[0].photoAdjust).toEqual(adjust)
   })
 
-  it('スキーマバージョンは 5(メンテ記録の同時実施の追加で +1)', () => {
-    expect(BACKUP_SCHEMA_VERSION).toBe(5)
+  it('スキーマバージョンは 6(既定メンテ項目のシード印の追加で +1)', () => {
+    expect(BACKUP_SCHEMA_VERSION).toBe(6)
   })
 
   it('旧バージョン(v1 / v2)のファイルもそのまま読める(photoAdjust は追加のみ)', () => {
@@ -432,6 +438,38 @@ describe('バックアップへの同時実施(groupId)の格納', () => {
     expect(parsed.data.maintenanceRecords).toHaveLength(3)
     // リマインダー(F-12)の情報も従来どおり読める
     expect(parsed.data.maintenanceRecords.find((r) => r.id === 'm3')?.customItemId).toBe('item1')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// 既定メンテ項目のシード印(F-12b)のバックアップ — schemaVersion 6
+// ---------------------------------------------------------------------------
+
+describe('バックアップへの既定項目のシード印の格納', () => {
+  it('2つのシード印(既定ルール / 既定項目)が別々に設定に含まれる', () => {
+    const parsed = JSON.parse(
+      serializeBackup(buildBackup(fullData, '2026-12-12T12:00:00.000Z')),
+    ) as BackupFile
+    // どちらも復元しないと再シードが走り、ユーザーが削除した既定ルール・既定項目が復活する
+    expect(parsed.data.settings.reminderSeededVehicleIds).toEqual(['v1', 'v2'])
+    expect(parsed.data.settings.itemSeededVehicleIds).toEqual(['v2'])
+  })
+
+  it('旧バージョン(v1〜v5)のファイルもそのまま読める(追加のみ・未シード扱い)', () => {
+    // v5 相当のファイル = settings に itemSeededVehicleIds キーが無い
+    const { itemSeededVehicleIds: _omitted, ...legacySettings } = settings
+    const oldFile = {
+      format: BACKUP_FORMAT,
+      schemaVersion: 5,
+      exportedAt: '2026-12-11T12:00:00.000Z',
+      includesPhotos: false,
+      data: { ...fullData, settings: legacySettings },
+    }
+    const parsed = JSON.parse(JSON.stringify(oldFile)) as BackupFile
+    expect(parsed.data.settings.itemSeededVehicleIds).toBeUndefined()
+    expect(parsed.data.settings.itemSeededVehicleIds ?? []).toEqual([])
+    // 既定ルールの印(v4 で足した方)は従来どおり読める
+    expect(parsed.data.settings.reminderSeededVehicleIds).toEqual(['v1', 'v2'])
   })
 })
 
