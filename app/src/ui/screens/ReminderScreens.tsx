@@ -125,7 +125,9 @@ export function ReminderSettingsScreen() {
 
   const load = async (id: string) => {
     const [ruleList, itemList, status] = await Promise.all([
-      reminderRepository.listByVehicle(id),
+      // 車両タイプに当てはまらない既定種別は出さない(バイクのタイヤ交換・ワイパー交換)。
+      // その種別の記録があるルールは残る(判定も同じ絞り込み)
+      reminderRepository.listVisibleByVehicle(id),
       maintenanceItemRepository.listByVehicle(id, { includeArchived: true }),
       reminderRepository.evaluateForVehicle(id),
     ])

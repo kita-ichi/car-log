@@ -21,6 +21,10 @@ import {
   type ReminderSummary,
 } from '../../logic/reminder'
 import { MAINTENANCE_TYPE_ORDER } from '../../logic/labels'
+import {
+  isMaintenanceTypeAvailable,
+  visibleReminderRules,
+} from '../../logic/maintenanceTypeAvailability'
 import { assertNumber, newId, nowIso, stripAbsent, toUpdatePatch } from './helpers'
 import { createFuelRecordRepository } from './fuelRecordRepository'
 import { createMaintenanceRepository } from './maintenanceRepository'
@@ -180,10 +184,35 @@ export function createReminderRepository(database: AppDatabase) {
     /**
      * 車両のルール一覧(既定種別の定義順 → ユーザー追加項目)。
      * **無効(isEnabled: false)のルールも含む**(S-10 は有効/無効を切り替える画面)。
+     *
+     * **車両タイプでの出し分けはしない**(保存されているルールをそのまま返す)。
+     * 画面に出す一覧は `listVisibleByVehicle()` を使うこと。
      */
     async listByVehicle(vehicleId: string): Promise<ReminderRule[]> {
       const rules = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
       return rules.sort(byTypeOrder)
+    },
+
+    /**
+     * **画面に出すルール一覧**(S-10 リマインダー設定)。
+     *
+     * `listByVehicle()` から、**その車両タイプに当てはまらない既定種別**のルールを除く
+     * (バイクのタイヤ交換・ワイパー交換。`logic/maintenanceTypeAvailability.ts`)。
+     * ただし**その種別のメンテ記録がある**ルールは除かない — 隠したせいで既存の記録の
+     * 次回目安が見えなくなってはいけないため(逃げ道)。
+     *
+     * **ルールは消さない**(マイグレーションしない)。そのため車両タイプを後から
+     * 変えれば、現在の `vehicleType` に従って表示が切り替わる。
+     */
+    async listVisibleByVehicle(vehicleId: string): Promise<ReminderRule[]> {
+      const [rules, records, vehicle] = await Promise.all([
+        repository.listByVehicle(vehicleId),
+        maintenance.listByVehicle(vehicleId),
+        database.vehicles.get(vehicleId),
+      ])
+      // 車両が見つからない場合は絞り込みの根拠が無いのでそのまま返す
+      if (!vehicle) return rules
+      return visibleReminderRules(rules, vehicle.vehicleType, records)
     },
 
     /** 全車両のルール(エクスポート用・F-11)。車両ID → 並び順 */
@@ -267,8 +296,15 @@ export function createReminderRepository(database: AppDatabase) {
      *   **ルールの有無では判定しない** — ユーザーが削除・全消ししたルールが
      *   起動のたびに復活してしまうため
      * - 既に同じ対象のルールがある場合はその項目だけスキップする
+     * - **その車両タイプに当てはまらない種別のルールは作らない**(バイクのワイパー交換。
+     *   `logic/maintenanceTypeAvailability.ts`)。バイクは6件になる
      * - 車両登録(`vehicleRepository.create()`)の直後に呼ぶこと。
      *   呼び忘れても `ensureDefaultRulesForAllVehicles()` が後から補完する
+     *
+     * **車両タイプを後から変えてもシードはやり直さない**(印が付いているため)。
+     * バイク → 車に変えた場合にワイパー交換のルールは生えてこないが、これは
+     * 「削除・変更したルールを復活させない」というシードの約束と同じ扱いで、
+     * 必要なら S-10a の「よく使う項目」から既定種別ルールとして追加できる。
      *
      * @returns 新しく作られたルール(シード済み・既存ありなら空配列)
      */
@@ -292,7 +328,11 @@ export function createReminderRepository(database: AppDatabase) {
           const existing = await database.reminderRules.where('vehicleId').equals(vehicleId).toArray()
           const taken = new Set(existing.map((rule) => maintenanceTargetKey(ruleTarget(rule))))
           const created: ReminderRule[] = DEFAULT_REMINDER_RULES.filter(
-            (preset) => !taken.has(maintenanceTargetKey({ type: preset.maintenanceType })),
+            (preset) =>
+              // その車両タイプに当てはまらない種別のルールは**作らない**
+              // (バイクのワイパー交換。logic/maintenanceTypeAvailability.ts)
+              isMaintenanceTypeAvailable(preset.maintenanceType, vehicle.vehicleType) &&
+              !taken.has(maintenanceTargetKey({ type: preset.maintenanceType })),
           ).map((preset) => ({
             id: newId(),
             createdAt: now,
@@ -343,6 +383,10 @@ export function createReminderRepository(database: AppDatabase) {
      * 期限の代用にする(設計書 S-01 の例外)。
      * 無効なルールは結果に含まれない。並びは緊急度順。
      *
+     * **その車両タイプに当てはまらない既定種別のルールは判定しない**
+     * (バイクのタイヤ交換・ワイパー交換。`listVisibleByVehicle()` と同じ絞り込みで、
+     * その種別の記録があるものは判定する)。
+     *
      * @param options.today 基準日 'YYYY-MM-DD'(省略時は端末ローカルの今日)
      */
     async evaluateForVehicle(
@@ -360,12 +404,18 @@ export function createReminderRepository(database: AppDatabase) {
         latestFuelOdo: latestFuel?.odo ?? null,
         initialOdo: vehicle?.initialOdo ?? null,
       })
-      const judgements = evaluateReminders(rules, records, {
-        vehicleId,
-        currentOdo,
-        today,
-        inspectionExpiry: vehicle?.inspectionExpiry ?? null,
-      })
+      const judgements = evaluateReminders(
+        // その車両タイプに当てはまらない既定種別は**判定もしない**
+        // (記録があるものは残す = 逃げ道。`listVisibleByVehicle()` と同じ絞り込み)
+        vehicle ? visibleReminderRules(rules, vehicle.vehicleType, records) : rules,
+        records,
+        {
+          vehicleId,
+          currentOdo,
+          today,
+          inspectionExpiry: vehicle?.inspectionExpiry ?? null,
+        },
+      )
       return { vehicleId, today, currentOdo, judgements, summary: summarizeReminders(judgements) }
     },
   }

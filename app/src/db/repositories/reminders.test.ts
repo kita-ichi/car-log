@@ -981,6 +981,141 @@ describe('reminderRepository(判定)', () => {
 })
 
 // ---------------------------------------------------------------------------
+// 車両タイプごとの出し分け(バイクのタイヤ交換・ワイパー交換)
+// ---------------------------------------------------------------------------
+
+describe('reminderRepository(車両タイプごとの出し分け)', () => {
+  /** バイク1台 + タイヤ交換/ワイパー交換のルールを手で作った状態 */
+  async function setupBike() {
+    const s = setup()
+    const bike = await s.vehicles.create({ name: 'テストバイク', vehicleType: 'motorcycle' })
+    await s.reminders.create({
+      vehicleId: bike.id,
+      maintenanceType: 'tire_change',
+      intervalKm: 15000,
+    })
+    await s.reminders.create({ vehicleId: bike.id, maintenanceType: 'wiper', intervalMonths: 12 })
+    await s.reminders.create({
+      vehicleId: bike.id,
+      maintenanceType: 'oil_change',
+      intervalKm: 3000,
+    })
+    return { ...s, bike }
+  }
+
+  it('バイクの既定ルールは6件(ワイパー交換を作らない・ローテーションは作る)', async () => {
+    const { vehicles, reminders } = setup()
+    const bike = await vehicles.create({ name: 'テストバイク', vehicleType: 'motorcycle' })
+
+    const created = await reminders.ensureDefaultRules(bike.id)
+    expect(created).toHaveLength(6)
+    expect(created.map((r) => r.maintenanceType)).toEqual([
+      'oil_change',
+      'oil_filter',
+      'tire_rotation', // 前後を入れ替える人がいるので残す
+      'shaken',
+      'legal_inspection',
+      'battery',
+    ])
+    expect(created.map((r) => r.maintenanceType)).not.toContain('wiper')
+  })
+
+  it('車の既定ルールは従来どおり7件(ワイパー交換を含む)', async () => {
+    const { vehicles, reminders } = setup()
+    const car = await vehicles.create({ name: 'ノート' })
+
+    const created = await reminders.ensureDefaultRules(car.id)
+    expect(created).toHaveLength(7)
+    expect(created.map((r) => r.maintenanceType)).toContain('wiper')
+  })
+
+  it('バイクの一覧・判定からタイヤ交換とワイパー交換のルールを除く', async () => {
+    const { bike, reminders } = await setupBike()
+
+    const visible = await reminders.listVisibleByVehicle(bike.id)
+    expect(visible.map((r) => r.maintenanceType)).toEqual(['oil_change'])
+
+    const status = await reminders.evaluateForVehicle(bike.id, { today: '2026-02-01' })
+    expect(status.judgements.map((j) => j.target.type)).toEqual(['oil_change'])
+  })
+
+  it('保存されたルールは消さない(listByVehicle / listAll は隠さない)', async () => {
+    const { bike, reminders } = await setupBike()
+
+    // S-10a の重複チェック・バックアップ(F-11)は保存されている全ルールを見る
+    expect(await reminders.listByVehicle(bike.id)).toHaveLength(3)
+    expect(await reminders.listAll()).toHaveLength(3)
+  })
+
+  it('その種別の記録があるルールは除かない(逃げ道)', async () => {
+    const { bike, maintenance, reminders } = await setupBike()
+    // バイクにワイパー交換の記録がある状態(隠す前に記録してしまったケース)
+    await maintenance.create({
+      vehicleId: bike.id,
+      type: 'wiper',
+      date: '2026-01-10',
+      odo: 8000,
+    })
+
+    const visible = await reminders.listVisibleByVehicle(bike.id)
+    expect(visible.map((r) => r.maintenanceType)).toEqual(['oil_change', 'wiper'])
+
+    const status = await reminders.evaluateForVehicle(bike.id, { today: '2026-02-01' })
+    const wiper = status.judgements.find((j) => j.target.type === 'wiper')
+    expect(wiper?.lastRecord?.date).toBe('2026-01-10')
+    expect(wiper?.nextDueDate).toBe('2027-01-10')
+    // タイヤ交換は記録が無いので隠れたまま
+    expect(status.judgements.map((j) => j.target.type)).not.toContain('tire_change')
+  })
+
+  it('他の車両の記録では逃げ道にならない(車両をまたいで混ざらない)', async () => {
+    const { bike, vehicles, maintenance, reminders } = await setupBike()
+    const car = await vehicles.create({ name: 'ノート' })
+    await maintenance.create({ vehicleId: car.id, type: 'wiper', date: '2026-01-10', odo: 8000 })
+
+    const visible = await reminders.listVisibleByVehicle(bike.id)
+    expect(visible.map((r) => r.maintenanceType)).toEqual(['oil_change'])
+  })
+
+  it('ユーザー追加項目のルールは車両タイプで絞らない', async () => {
+    const { bike, maintenanceItems, reminders } = await setupBike()
+    const belt = await maintenanceItems.create({ vehicleId: bike.id, name: 'ドライブベルト' })
+    await reminders.create({
+      vehicleId: bike.id,
+      maintenanceType: 'other',
+      customItemId: belt.id,
+      intervalKm: 20000,
+    })
+
+    const visible = await reminders.listVisibleByVehicle(bike.id)
+    expect(visible.map((r) => r.customItemId)).toContain(belt.id)
+  })
+
+  it('車両タイプを後から変えると出し分けが切り替わる(ルールは消さない)', async () => {
+    const { vehicles, reminders } = setup()
+    // 車として登録 → 既定7件(ワイパー交換つき)
+    const v = await vehicles.create({ name: 'ノート' })
+    await reminders.ensureDefaultRules(v.id)
+    expect((await reminders.listVisibleByVehicle(v.id)).map((r) => r.maintenanceType)).toContain(
+      'wiper',
+    )
+
+    // バイクに変更 → 表示・判定からは消えるが、ルール自体は残っている
+    await vehicles.update(v.id, { vehicleType: 'motorcycle' })
+    expect(
+      (await reminders.listVisibleByVehicle(v.id)).map((r) => r.maintenanceType),
+    ).not.toContain('wiper')
+    expect(await reminders.listByVehicle(v.id)).toHaveLength(7)
+
+    // 車に戻せばまた出る(無言で消していないことの確認)
+    await vehicles.update(v.id, { vehicleType: 'car' })
+    expect((await reminders.listVisibleByVehicle(v.id)).map((r) => r.maintenanceType)).toContain(
+      'wiper',
+    )
+  })
+})
+
+// ---------------------------------------------------------------------------
 // DB v2 → v3 マイグレーション(既存の実データを壊さないこと)
 // ---------------------------------------------------------------------------
 
